@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- The page may contact two addresses and no others: the two model providers,
+         and only when you press Send in the optional AI mode. The browser enforces this. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.anthropic.com https://api.openai.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <title>ICP Account Scorer</title>
+    <meta
+      name="description"
+      content="Load a CSV of accounts, define your ideal customer profile, and get every account scored 0 to 100 with a tier and the reasons. Runs in your browser. No signup, no tracking."
+    />
+    <link rel="stylesheet" href="style.css" />
+    <script src="guard.js"></script>
+  </head>
+  <body>
+    <p class="framed-note">
+      This tool only runs on its own page.
+      <a href="https://shenrydev.github.io/ICP-account-scorer/" target="_top" rel="noopener">Open the ICP Account Scorer</a>.
+    </p>
+    <noscript><p class="noscript-note">This tool needs JavaScript. The scoring all runs in your browser.</p></noscript>
+    <main>
+      <header>
+        <p class="eyebrow">Open source GTM tool</p>
+        <h1>ICP Account Scorer</h1>
+        <p class="lede">
+          Load a CSV of accounts, describe your ideal customer profile as a few rules, and get every
+          account scored 0 to 100 with a tier and the reasons.
+        </p>
+        <p class="privacy">
+          <span class="dot" aria-hidden="true"></span>
+          Scoring runs in your browser and sends nothing. The optional AI step sends only what you
+          approve, straight to the provider you pick.
+        </p>
+      </header>
+
+      <section id="load" class="panel no-print" aria-labelledby="load-title">
+        <h2 id="load-title">1. Load your accounts</h2>
+        <p class="body">
+          Export accounts from your CRM or spreadsheet as CSV, one row for each company. The file is
+          read here in the page and is not uploaded anywhere.
+        </p>
+        <div class="field">
+          <label for="file">Choose a CSV file</label>
+          <input id="file" type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" aria-describedby="file-help" />
+          <p class="help" id="file-help">Up to 5 MB, 10,000 accounts and 60 columns. The first row must hold the column names.</p>
+        </div>
+        <details id="paste-box">
+          <summary>Or paste CSV text</summary>
+          <div class="field">
+            <label for="paste">CSV text, with the column names on the first line</label>
+            <textarea id="paste" rows="5" spellcheck="false" autocomplete="off"></textarea>
+          </div>
+          <div class="actions">
+            <button type="button" id="use-paste" class="button">Use pasted text</button>
+          </div>
+        </details>
+        <div class="actions">
+          <button type="button" id="load-example" class="button">Load an example</button>
+          <button type="button" id="clear" class="button">Clear everything</button>
+          <span id="load-status" class="help" role="status"></span>
+        </div>
+        <p id="load-error" class="error" role="alert" hidden></p>
+        <p id="file-info" class="body file-info" hidden></p>
+        <div class="field" id="name-field" hidden>
+          <label for="name-column">Column that holds the account name</label>
+          <select id="name-column" aria-describedby="name-help"></select>
+          <p class="help" id="name-help">A guess from the column names. Change it if it is wrong.</p>
+        </div>
+      </section>
+
+      <section id="profile" class="panel no-print" aria-labelledby="profile-title">
+        <h2 id="profile-title">2. Define your ideal customer profile</h2>
+        <p class="body">
+          Add one criterion for each thing a good account has. Give the ones that matter more a
+          higher weight. Mark a criterion "Must have" if an account without it is not worth a call,
+          or "Disqualify if true" for a deal-breaker.
+        </p>
+        <div class="field">
+          <label for="icp-name">Profile name (optional)</label>
+          <input id="icp-name" type="text" maxlength="80" autocomplete="off" spellcheck="false" />
+        </div>
+        <div id="criteria" class="criteria"></div>
+        <p id="criteria-empty" class="help">No criteria yet. Load a file, then add one.</p>
+        <div class="actions">
+          <button type="button" id="add-criterion" class="button">Add a criterion</button>
+          <span id="profile-status" class="help" role="status"></span>
+        </div>
+
+        <h3 id="settings-title">Settings</h3>
+        <div class="settings">
+          <div class="field">
+            <label for="missing">When an account has no value for a criterion</label>
+            <select id="missing">
+              <option value="fail">Count the criterion as not met</option>
+              <option value="skip">Leave the criterion out of that account's math</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="must-mode">When an account fails a must-have</label>
+            <select id="must-mode">
+              <option value="notfit">Make it Not a fit</option>
+              <option value="cap">Cap its score</option>
+            </select>
+          </div>
+          <div class="field" id="cap-field" hidden>
+            <label for="cap">Highest score with a failed must-have</label>
+            <input id="cap" type="number" min="0" max="100" step="1" inputmode="numeric" autocomplete="off" />
+          </div>
+        </div>
+        <fieldset class="tiers">
+          <legend>Tier cut-offs (examples to replace with your own)</legend>
+          <div class="tier-inputs">
+            <div class="field">
+              <label for="tier-a">A from</label>
+              <input id="tier-a" type="number" min="0" max="100" step="1" inputmode="numeric" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="tier-b">B from</label>
+              <input id="tier-b" type="number" min="0" max="100" step="1" inputmode="numeric" autocomplete="off" />
+            </div>
+            <div class="field">
+              <label for="tier-c">C from</label>
+              <input id="tier-c" type="number" min="0" max="100" step="1" inputmode="numeric" autocomplete="off" />
+            </div>
+          </div>
+          <p class="help" id="tier-help">A score below the C cut-off is Not a fit.</p>
+          <p id="tier-error" class="error" role="alert" hidden></p>
+        </fieldset>
+      </section>
+
+      <section id="results" class="results" aria-labelledby="results-title" tabindex="-1">
+        <h2 id="results-title">3. Results</h2>
+        <p class="print-only" id="print-name"></p>
+        <p id="results-empty" class="body">Load accounts and add a criterion to see scores. There is nothing to show yet.</p>
+
+        <div id="results-body" hidden>
+          <p class="headline-label">Accounts in tier A</p>
+          <p class="headline" id="headline"></p>
+          <p class="body" id="results-note"></p>
+          <p class="help" id="disclaimer">
+            The score is the weighted share of your own criteria that each account met. It is not a
+            prediction, and it is only as good as the criteria and the data.
+          </p>
+
+          <div class="actions no-print">
+            <button type="button" id="copy-summary" class="button">Copy summary as Markdown</button>
+            <button type="button" id="save-csv" class="button">Download scored CSV</button>
+            <button type="button" id="copy-link" class="button">Copy link to this ICP</button>
+            <button type="button" id="print" class="button">Print</button>
+            <span id="copy-status" class="help" role="status"></span>
+          </div>
+          <div id="copy-box" class="copy-box no-print" hidden>
+            <label for="copy-text" id="copy-box-label">Copy this text by hand</label>
+            <textarea id="copy-text" rows="8" readonly></textarea>
+          </div>
+
+          <h3 id="tiers-title">Accounts by tier</h3>
+          <div id="chart" class="bar-chart" role="img"></div>
+          <div class="table-wrap">
+            <table id="tier-table" aria-labelledby="tiers-title">
+              <thead>
+                <tr>
+                  <th scope="col">Tier</th>
+                  <th scope="col">Score</th>
+                  <th scope="col">Accounts</th>
+                  <th scope="col">Share</th>
+                </tr>
+              </thead>
+              <tbody id="tier-rows"></tbody>
+            </table>
+          </div>
+
+          <h3 id="coverage-title">Data coverage</h3>
+          <p class="help" id="coverage-note"></p>
+          <div class="table-wrap">
+            <table id="coverage-table" aria-labelledby="coverage-title">
+              <thead>
+                <tr>
+                  <th scope="col">Column the profile uses</th>
+                  <th scope="col">Accounts missing it</th>
+                  <th scope="col">Share</th>
+                </tr>
+              </thead>
+              <tbody id="coverage-rows"></tbody>
+            </table>
+          </div>
+
+          <h3 id="accounts-title">Every account</h3>
+          <p class="help" id="accounts-note"></p>
+          <div class="table-wrap" id="accounts-wrap" tabindex="0" role="region" aria-labelledby="accounts-title">
+            <table id="accounts-table" class="accounts">
+              <thead id="accounts-head"></thead>
+              <tbody id="accounts-rows"></tbody>
+            </table>
+          </div>
+          <div class="actions no-print">
+            <button type="button" id="show-more" class="button">Show more accounts</button>
+            <span id="shown-status" class="help" role="status"></span>
+          </div>
+          <p class="help" id="ai-stale" hidden>
+            AI results were made with the profile as it was when you ran them. They do not change
+            when you edit a criterion.
+          </p>
+        </div>
+      </section>
+
+      <section id="ai" class="panel no-print" aria-labelledby="ai-title">
+        <h2 id="ai-title">4. AI reasons (optional, bring your own key)</h2>
+        <p class="body">
+          Rules can only check what is in a column. If you have an API key from a model provider,
+          you can also ask a model to read a few accounts and write a fit score, a two-sentence
+          reason and one opening angle for each. This step is off until you press Send.
+        </p>
+        <ul class="plain" id="ai-facts">
+          <li>
+            <strong>Where it goes.</strong> Requests go straight from your browser to the provider
+            you pick. There is no server of ours in between, and we never see your key or your data.
+          </li>
+          <li>
+            <strong>What is sent.</strong> For each account you select: the columns you tick below,
+            and your profile text. Nothing else. You see the exact first request before anything is sent.
+          </li>
+          <li>
+            <strong>Your key.</strong> It is held in this page's memory only. It is never saved,
+            never put in a link or a download, and it is gone when you reload or press "Forget key".
+          </li>
+          <li>
+            <strong>Use a restricted key.</strong> Create a key just for this, with a low spending
+            limit and only the access it needs, and revoke it when you are done.
+          </li>
+          <li>
+            <strong>Advisory only.</strong> A model can be wrong, and text inside your CSV could try
+            to steer it. The AI score is shown next to the rules score, never in place of it.
+          </li>
+        </ul>
+
+        <div class="settings">
+          <div class="field">
+            <label for="provider">Provider</label>
+            <select id="provider"></select>
+          </div>
+          <div class="field">
+            <label for="model">Model id</label>
+            <input id="model" type="text" maxlength="100" autocomplete="off" spellcheck="false" autocapitalize="off" list="model-list" aria-describedby="model-help" />
+            <datalist id="model-list"></datalist>
+            <p class="help" id="model-help">An example default. Model names change, so type the one your key can use.</p>
+          </div>
+        </div>
+        <div class="field">
+          <label for="api-key">API key</label>
+          <input id="api-key" type="password" maxlength="400" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="key-help" />
+          <p class="help" id="key-help">Sent only to the provider above, in a request header. Never stored.</p>
+        </div>
+        <div class="actions">
+          <button type="button" id="forget-key" class="button">Forget key</button>
+          <span id="key-status" class="help" role="status">No key held.</span>
+        </div>
+
+        <div class="field">
+          <label for="icp-description">Your profile in plain words (sent to the model with your criteria)</label>
+          <textarea id="icp-description" rows="4" maxlength="1000" spellcheck="true" autocomplete="off" aria-describedby="description-help"></textarea>
+          <p class="help" id="description-help">
+            What you sell and who buys it. Part of the profile, so it is included in "Copy link to this ICP".
+          </p>
+        </div>
+
+        <fieldset class="columns">
+          <legend>Columns to send for each account</legend>
+          <div id="ai-columns" class="checks"></div>
+          <p class="help" id="columns-help">Tick only what the model needs. Leave out anything private.</p>
+        </fieldset>
+
+        <div class="settings">
+          <div class="field">
+            <label for="ai-select">Accounts to send</label>
+            <select id="ai-select">
+              <option value="top">The top accounts by rules score</option>
+              <option value="ticked">Only the accounts I tick in the table</option>
+            </select>
+          </div>
+          <div class="field" id="ai-count-field">
+            <label for="ai-count">How many (50 at most)</label>
+            <input id="ai-count" type="number" min="1" max="50" step="1" value="10" inputmode="numeric" autocomplete="off" />
+          </div>
+        </div>
+
+        <div class="actions">
+          <button type="button" id="ai-preview" class="button">Preview what will be sent</button>
+          <span id="ai-plan" class="help" role="status"></span>
+        </div>
+        <p id="ai-error" class="error" role="alert" hidden></p>
+
+        <div id="ai-preview-box" class="preview" hidden>
+          <p class="body" id="ai-preview-count"></p>
+          <p class="body" id="ai-preview-what"></p>
+          <label for="ai-preview-body">The exact body of the first request (your key is not in it)</label>
+          <textarea id="ai-preview-body" rows="14" readonly spellcheck="false"></textarea>
+          <div class="actions">
+            <button type="button" id="ai-send" class="button button-strong">Send</button>
+            <button type="button" id="ai-stop" class="button" disabled>Stop</button>
+          </div>
+        </div>
+        <p id="ai-progress" class="body" role="status"></p>
+      </section>
+
+      <section id="how" class="panel" aria-labelledby="how-title">
+        <h2 id="how-title">How this is worked out</h2>
+        <ul class="plain">
+          <li>Each criterion checks one column of one account and comes out as met, not met or missing.</li>
+          <li>
+            <strong>Score</strong> = 100 x (the weights of the criteria met) / (the weights of the
+            criteria counted), rounded to a whole number.
+          </li>
+          <li>
+            <strong>Missing values.</strong> A blank cell, or text where a number is needed, is
+            missing. You choose: count the criterion as not met, or leave it out of that account's
+            math so it is in neither the top nor the bottom of the fraction.
+          </li>
+          <li>
+            <strong>Must have.</strong> A must-have counts toward the score like any other criterion.
+            If it is not met, the account is Not a fit, or its score is capped, whichever you chose.
+          </li>
+          <li>
+            <strong>Disqualify if true.</strong> Not part of the score. An account that clearly
+            matches one scores 0 and is Not a fit. A blank cell never disqualifies.
+          </li>
+          <li><strong>Tier.</strong> A, B or C by the cut-offs you set. Below the C cut-off is Not a fit.</li>
+          <li>
+            <strong>Numbers.</strong> "1,200", "$4.5M", "250k" and "40%" are read as numbers. Text
+            compares without regard to capitals or extra spaces.
+          </li>
+          <li>
+            <strong>AI score.</strong> Written by the model you chose from the columns you sent. It
+            is checked to be a whole number from 0 to 100 and is never mixed into the rules score.
+          </li>
+        </ul>
+      </section>
+
+      <section id="limits" class="panel" aria-labelledby="limits-title">
+        <h2 id="limits-title">Limits</h2>
+        <ul class="plain">
+          <li>The score only knows what is in your file. A wrong or stale cell gives a wrong score.</li>
+          <li>The weights and cut-offs are yours. The defaults are examples, not a standard.</li>
+          <li>"Is one of" needs the whole cell to match. Use "contains any of" for cells that hold a list.</li>
+          <li>Files over 5 MB, 10,000 accounts or 60 columns are refused or cut, and the page says so.</li>
+          <li>AI mode sends at most 50 accounts in one run, a few at a time, and costs whatever your provider charges.</li>
+          <li>A model can be wrong, can be steered by text in a cell, and may answer differently each time.</li>
+          <li>Nothing is saved. Reload the page and the accounts, the profile, the results and the key are gone.</li>
+        </ul>
+      </section>
+
+      <footer>
+        <p>
+          Want this wired into your CRM with your own account data?
+          <a href="https://seankhenry.com/?intent=project#contact" rel="noopener">Talk to Sean Henry</a>.
+        </p>
+        <p>
+          <a href="https://github.com/shenrydev/ICP-account-scorer" rel="noopener">Source on GitHub</a>
+          · MIT license · No cookies, no analytics
+        </p>
+      </footer>
+    </main>
+
+    <script src="csv.js"></script>
+    <script src="rules.js"></script>
+    <script src="sample.js"></script>
+    <script src="share.js"></script>
+    <script src="report.js"></script>
+    <script src="ai.js"></script>
+    <script src="net.js"></script>
+    <script src="chart.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
