@@ -1,0 +1,506 @@
+// Guards the promises in SECURITY.md so a later change cannot quietly break them.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+const root = path.join(__dirname, "..");
+const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
+const scripts = ["guard.js", "csv.js", "rules.js", "sample.js", "share.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
+const html = read("index.html");
+const Rules = require("../rules.js");
+const Share = require("../share.js");
+const Sample = require("../sample.js");
+const Ai = require("../ai.js");
+const Csv = require("../csv.js");
+
+const POLICY = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/)[1];
+// Not a real key. It only has the shape of one.
+const KEY = "sk-test-0000000000000000-not-a-real-key";
+const PAGE_URL = "https://shenrydev.github.io/ICP-account-scorer/";
+
+// Every file in the project, apart from what git and the editor keep.
+function listFiles(dir, prefix) {
+  let found = [];
+  fs.readdirSync(dir, { withFileTypes: true }).forEach((entry) => {
+    if (entry.name === ".git" || entry.name === "node_modules") return;
+    const name = prefix ? prefix + "/" + entry.name : entry.name;
+    if (entry.isDirectory()) found = found.concat(listFiles(path.join(dir, entry.name), name));
+    else found.push(name);
+  });
+  return found.sort();
+}
+const files = listFiles(root, "");
+const textFiles = files.filter((name) => !/\.png$/.test(name));
+
+// ---- The content security policy ----
+
+test("the policy is exactly the series policy plus the two provider hosts", () => {
+  assert.equal(
+    POLICY,
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src https://api.anthropic.com https://api.openai.com; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'"
+  );
+  assert.equal(html.match(/Content-Security-Policy/g).length, 1);
+});
+
+test("the page may connect to exactly two hosts and nothing else", () => {
+  const directive = POLICY.split(";").map((part) => part.trim()).find((part) => part.startsWith("connect-src"));
+  assert.deepEqual(directive.split(/\s+/).slice(1), ["https://api.anthropic.com", "https://api.openai.com"]);
+  assert.equal(POLICY.match(/connect-src/g).length, 1);
+});
+
+test("the two hosts are the only web addresses in the policy, with no wildcard, scheme-only or path source", () => {
+  assert.deepEqual(POLICY.match(/https?:[^\s;]*/g), ["https://api.anthropic.com", "https://api.openai.com"]);
+  assert.doesNotMatch(POLICY, /\*|unsafe-inline|unsafe-eval|unsafe-hashes|data:|blob:|wss?:|'self'\s+https/);
+  assert.doesNotMatch(POLICY, /(^|\s)https:(\s|;|$)/);
+});
+
+test("everything but connections stays as strict as the rest of the series", () => {
+  assert.match(POLICY, /default-src 'none'/);
+  assert.match(POLICY, /script-src 'self'(;|$)/);
+  assert.match(POLICY, /style-src 'self'(;|$)/);
+  assert.match(POLICY, /img-src 'self'(;|$)/);
+  assert.match(POLICY, /base-uri 'none'/);
+  assert.match(POLICY, /form-action 'none'/);
+  assert.match(POLICY, /require-trusted-types-for 'script'/);
+  assert.match(POLICY, /trusted-types 'none'/);
+  assert.doesNotMatch(POLICY, /frame-src|child-src|font-src|media-src|object-src|worker-src|manifest-src/);
+});
+
+test("the hosts the policy allows are the hosts of the two fixed addresses in net.js", () => {
+  const Net = require("../net.js");
+  const hosts = Object.keys(Net.ENDPOINTS).map((name) => new URL(Net.ENDPOINTS[name]).origin);
+  assert.deepEqual(hosts, ["https://api.anthropic.com", "https://api.openai.com"]);
+  hosts.forEach((host) => assert.ok(POLICY.includes(host)));
+});
+
+test("the policy comes before anything the page loads", () => {
+  assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<link"));
+  assert.ok(html.indexOf("Content-Security-Policy") < html.indexOf("<script"));
+});
+
+test("the page sends no referrer when a link is followed", () => {
+  assert.match(html, /<meta name="referrer" content="no-referrer" \/>/);
+});
+
+test("everything the page loads is a file in the project, and nothing comes from another site", () => {
+  const loaded = [...html.matchAll(/<(?:script|link|img|iframe)[^>]*\s(?:src|href)="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(loaded, ["style.css"].concat(scripts));
+  loaded.forEach((name) => {
+    assert.ok(files.includes(name), name);
+    assert.doesNotMatch(name, /^(https?:)?\/\//);
+  });
+});
+
+test("the page has no images, frames, forms or embedded objects", () => {
+  assert.doesNotMatch(html, /<(img|iframe|object|embed|video|audio|source|base|form)\b/i);
+  assert.doesNotMatch(html, /\saction\s*=|\smethod\s*=|<input[^>]*type="(submit|hidden)"/i);
+});
+
+test("the page has no inline scripts, handlers, or styles", () => {
+  assert.doesNotMatch(html, /<script(?![^>]*\ssrc=)[^>]*>/);
+  assert.doesNotMatch(html, /\son[a-z]+\s*=/i);
+  assert.doesNotMatch(html, /\sstyle\s*=|<style/i);
+});
+
+test("the frame guard runs before every other script", () => {
+  const order = [...html.matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(order, scripts);
+  assert.ok(html.indexOf('<script src="guard.js">') < html.indexOf("<body"));
+});
+
+test("the page stays hidden until the frame guard says it is the top page", () => {
+  const css = read("style.css");
+  assert.match(css, /main \{\s*visibility: hidden;\s*\}/);
+  assert.match(css, /\.ready main \{\s*visibility: visible;\s*\}/);
+  assert.match(css, /\.framed main \{\s*display: none;\s*\}/);
+  assert.match(read("guard.js"), /framed = window\.top !== window\.self/);
+});
+
+test("the frame guard hides the page when it is framed and shows it when it is not", () => {
+  const run = (top, self) => {
+    const document = { documentElement: { className: "" } };
+    const window = { self };
+    Object.defineProperty(window, "top", { get: top });
+    vm.runInNewContext(read("guard.js"), { window, document });
+    return document.documentElement.className;
+  };
+  const self = {};
+  assert.equal(run(() => self, self), "ready");
+  assert.equal(run(() => ({}), self), "framed");
+  assert.equal(run(() => { throw new Error("blocked"); }, self), "framed");
+});
+
+// ---- One file may make a request ----
+
+test("net.js is the only file that can make a request", () => {
+  for (const name of scripts.filter((item) => item !== "net.js")) {
+    assert.doesNotMatch(read(name), /\bfetch\b/i, `${name} mentions the request function`);
+  }
+  assert.doesNotMatch(html, /\bfetch\b/i);
+  const net = read("net.js");
+  // Two mentions in code: the stand-in a test may pass, and the browser's own.
+  const code = net.replace(/\/\/.*$/gm, "");
+  assert.deepEqual(code.match(/\b[\w.]*fetch\b[^;]*/g), ['options.fetch === "function" ? options.fetch : root.fetch.bind(root)']);
+});
+
+test("no file uses any other way to reach the network", () => {
+  const banned = /XMLHttpRequest|WebSocket|EventSource|sendBeacon|importScripts|\bimport\s*\(|new Worker|SharedWorker|serviceWorker|RTCPeerConnection|BroadcastChannel|new Image|\.src\s*=|setAttribute\(\s*["']src["']|window\.open|postMessage|navigator\.connection|\.submit\(|require\s*\(/;
+  for (const name of scripts) assert.doesNotMatch(read(name), banned, `${name} uses a banned API`);
+  assert.doesNotMatch(html, banned);
+});
+
+test("the request goes to an address looked up by a fixed name, never to one that was passed in", () => {
+  const net = read("net.js");
+  assert.match(net, /var url = ENDPOINTS\[provider\];/);
+  assert.match(net, /!own\(ENDPOINTS, provider\)/);
+  assert.match(net, /started = send\(url, \{/);
+  assert.equal(net.match(/\bsend\(/g).length, 1);
+  assert.equal(net.match(/\burl\b/g).length, 2);
+  assert.match(net, /var ENDPOINTS = Object\.freeze\(\{\s*anthropic: "https:\/\/api\.anthropic\.com\/v1\/messages",\s*openai: "https:\/\/api\.openai\.com\/v1\/chat\/completions",\s*\}\);/);
+});
+
+test("the two provider addresses are the only https addresses in any script", () => {
+  const found = [];
+  scripts.forEach((name) => (read(name).match(/https:\/\/[^\s"'`)]+/g) || []).forEach((url) => found.push(name + " " + url)));
+  assert.deepEqual(found, ["net.js https://api.anthropic.com/v1/messages", "net.js https://api.openai.com/v1/chat/completions"]);
+  // The one other address is the fixed name of the SVG format, which is never loaded.
+  const plain = [];
+  scripts.forEach((name) => (read(name).match(/http:\/\/[^\s"'`)]+/g) || []).forEach((url) => plain.push(name + " " + url)));
+  assert.deepEqual(plain, ["chart.js http://www.w3.org/2000/svg"]);
+});
+
+test("requests carry no cookies, follow no redirects and send no referrer", () => {
+  const net = read("net.js");
+  assert.match(net, /credentials: "omit"/);
+  assert.match(net, /redirect: "error"/);
+  assert.match(net, /referrerPolicy: "no-referrer"/);
+  assert.match(net, /cache: "no-store"/);
+});
+
+test("net.js never reads a header back, never logs, and drops the text of every error", () => {
+  const net = read("net.js");
+  assert.doesNotMatch(net, /console|alert\(|\.message|\.stack|String\(error\)|error\.toString/);
+  assert.doesNotMatch(net, /request\.headers\[|headers\[["']|x-api-key|authorization/i);
+  assert.equal(net.match(/request\.headers/g).length, 2);
+});
+
+// ---- The key ----
+
+test("no script stores anything: no storage, cookies, databases or caches", () => {
+  const banned = /localStorage|sessionStorage|indexedDB|document\.cookie|cookieStore|openDatabase|caches\.|\bCacheStorage\b|navigator\.storage|window\.name|history\.state|showSaveFilePicker|PasswordCredential|navigator\.credentials/;
+  for (const name of scripts) assert.doesNotMatch(read(name), banned, `${name} stores something`);
+  assert.doesNotMatch(html, banned);
+});
+
+test("no script writes to the console or shows a dialog", () => {
+  for (const name of scripts) assert.doesNotMatch(read(name), /\bconsole\b|\balert\s*\(|\bprompt\s*\(|\bconfirm\s*\(|debugger/, name);
+});
+
+test("scripts never build HTML from text or run text as code", () => {
+  const banned = /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\s*\(|new Function|createContextualFragment|DOMParser|srcdoc|\.setHTML|createHTML|trustedTypes|execCommand\(\s*["']insertHTML/;
+  for (const name of scripts) assert.doesNotMatch(read(name), banned, `${name} uses a banned API`);
+  assert.doesNotMatch(html, banned);
+});
+
+test("scripts never run a string on a timer, and never set inline styles", () => {
+  for (const name of scripts) {
+    assert.doesNotMatch(read(name), /set(Timeout|Interval)\(\s*["'`]/, name);
+    assert.doesNotMatch(read(name), /setInterval/, name);
+    assert.doesNotMatch(read(name), /\.style\b|cssText|setAttribute\(\s*["']style["']|createElement\(\s*["']style["']\)/, name);
+  }
+});
+
+test("the key field is a password field that the browser is told not to remember", () => {
+  const field = html.match(/<input id="api-key"[^>]*>/)[0];
+  assert.match(field, /type="password"/);
+  assert.match(field, /autocomplete="off"/);
+  assert.match(field, /spellcheck="false"/);
+  assert.doesNotMatch(field, /\sname=|\svalue=/);
+  assert.equal(html.match(/type="password"/g).length, 1);
+});
+
+test("the key lives in one variable, and every use of it is one of a fixed few", () => {
+  const app = read("app.js");
+  const uses = app.split("\n").filter((line) => /apiKey/.test(line) && !/^\s*\/\//.test(line)).map((line) => line.trim());
+  assert.deepEqual(uses, [
+    'var apiKey = "";',
+    "var check = Ai.buildRequest(plan.provider, plan.model, apiKey, plan.icpText, plan.jobs[0].fields);",
+    "return Ai.buildRequest(plan.provider, plan.model, apiKey, plan.icpText, job.fields);",
+    'apiKey = "";',
+    'apiKey = byId("api-key").value;',
+    'byId("key-status").textContent = apiKey === "" ? "No key held." : "A key is held in this page\'s memory until you reload or press Forget key.";',
+    'if (apiKey === "") byId("key-status").textContent = "No key held.";',
+  ]);
+  for (const name of scripts.filter((item) => item !== "app.js")) assert.doesNotMatch(read(name), /apiKey/, name);
+});
+
+test("the key field is touched in three places: reading it, clearing it and listening to it", () => {
+  const app = read("app.js");
+  const uses = app.match(/byId\("api-key"\)[^;\n]*/g);
+  assert.deepEqual(uses, ['byId("api-key").value = ""', 'byId("api-key").addEventListener("input", function () {', 'byId("api-key").value']);
+});
+
+test("the key is handed to the request builder and to nothing else", () => {
+  const app = read("app.js");
+  const passed = app.match(/[\w.]+\([^()]*\bapiKey\b[^()]*\)/g);
+  assert.equal(passed.length, 2);
+  passed.forEach((call) => assert.match(call, /^Ai\.buildRequest\(plan\.provider, plan\.model, apiKey, plan\.icpText, /));
+  // Nothing takes the key out of the request once it is built.
+  assert.doesNotMatch(app, /(check|request|built|reply)\.(headers|body)\b/);
+  assert.deepEqual(app.match(/\bcheck\.\w+/g), ["check.ok", "check.message"]);
+});
+
+test("in ai.js the key goes into one header for each provider and nowhere else", () => {
+  const ai = read("ai.js");
+  // Comments and the words inside messages are set aside, so only code is looked at.
+  const code = ai.replace(/\/\/.*$/gm, "").replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  const uses = code.split("\n").filter((line) => /\bkey\b/.test(line)).map((line) => line.trim());
+  assert.deepEqual(uses, [
+    "function buildHeaders(provider, key) {",
+    '"": key,',
+    'authorization: "" + key,',
+    "function buildRequest(provider, model, key, icpText, fields) {",
+    'if (!keyLooksValid(key)) return { ok: false, message: "" };',
+    "return { ok: true, provider: provider, headers: buildHeaders(provider, key), body: buildBody(provider, id, icpText, fields) };",
+  ]);
+  assert.match(ai, /"x-api-key": key,/);
+  assert.match(ai, /authorization: "Bearer " \+ key,/);
+});
+
+test("the share link is built from the profile alone", () => {
+  const app = read("app.js");
+  const builder = app.slice(app.indexOf("function icpLink()"), app.indexOf("// Loads the profile from a shared link"));
+  assert.match(builder, /return location\.href\.split\("#"\)\[0\] \+ "#" \+ Share\.encode\(icp\);/);
+  assert.doesNotMatch(builder, /table|rows|Key|ai/);
+  assert.equal(app.match(/Share\.encode\(/g).length, 1);
+  assert.equal(app.match(/icpLink\(\)/g).length, 2);
+  assert.doesNotMatch(read("share.js").replace(/\/\/.*$/gm, ""), /key|rows|table/i);
+});
+
+test("a shared link is read by one function that refuses anything malformed", () => {
+  const app = read("app.js");
+  assert.match(app, /var loaded = Share\.decode\(location\.hash, Rules\.normalizeIcp\);\s*if \(loaded === null\) return false;/);
+  assert.equal(app.match(/location\.hash/g).length, 1);
+  assert.doesNotMatch(app, /location\.search|URLSearchParams|decodeURI|unescape|document\.referrer|document\.URL/);
+});
+
+test("typing never changes the address, so nothing typed ends up in browser history", () => {
+  const app = read("app.js");
+  assert.doesNotMatch(app, /pushState|location\.hash\s*=|location\.href\s*=|location\.assign|location\.replace|location\s*=/);
+  assert.equal(app.match(/replaceState/g).length, 1);
+  assert.match(app, /replaceState\(null, "", location\.href\.split\("#"\)\[0\]\)/);
+  for (const name of scripts.filter((item) => item !== "app.js")) assert.doesNotMatch(read(name), /replaceState|pushState|\blocation\b/, name);
+  assert.doesNotMatch(html, /href="#/);
+});
+
+test("only the page script, the chart and the frame guard touch the page", () => {
+  ["csv.js", "rules.js", "sample.js", "share.js", "report.js", "ai.js"].forEach((name) => {
+    assert.doesNotMatch(read(name), /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bhistory\b/, name);
+  });
+  assert.doesNotMatch(read("net.js"), /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bhistory\b/);
+});
+
+test("text is only ever placed on the page as plain text, by one helper", () => {
+  const app = read("app.js");
+  assert.match(app, /node\.textContent = text/);
+  assert.doesNotMatch(app, /innerText|\.append\(|\.prepend\(|\.before\(|\.after\(|replaceWith|cloneNode|\.html\(/);
+});
+
+test("the only attributes a script sets are a fixed, harmless few", () => {
+  const allowed = ["for", "scope", "readonly", "aria-label", "aria-sort"];
+  const names = [];
+  ["app.js", "chart.js"].forEach((name) => {
+    [...read(name).matchAll(/setAttribute\(\s*"([^"]+)"/g)].forEach((m) => names.push(m[1]));
+  });
+  assert.ok(names.length > 0);
+  names.forEach((name) => assert.ok(allowed.includes(name), `setAttribute("${name}")`));
+  assert.doesNotMatch(read("app.js"), /setAttribute\(\s*[^"]/);
+});
+
+test("the only link a script makes is to a file it just built, saved under one fixed name", () => {
+  const app = read("app.js");
+  assert.deepEqual(app.match(/\.href = [^;]+;/g), [".href = url;"]);
+  assert.match(app, /var url = URL\.createObjectURL\(blob\);/);
+  assert.equal(app.match(/\.download = /g).length, 1);
+  assert.match(app, /var CSV_NAME = "icp-account-scorer-results\.csv";/);
+  assert.equal(app.match(/saveFile\(/g).length, 2);
+  assert.equal(app.match(/new Blob\(/g).length, 1);
+  assert.match(app, /saveFile\("\\ufeff" \+ Csv\.serialize\(rows\), "text\/csv;charset=utf-8", CSV_NAME/);
+});
+
+test("the page writes to the clipboard when asked and never reads it", () => {
+  for (const name of scripts) assert.doesNotMatch(read(name), /readText|clipboard\.read|["']paste["']\s*,/, name);
+  assert.equal(read("app.js").match(/clipboard\.writeText\(/g).length, 1);
+});
+
+test("the page itself links to three fixed places, each with rel noopener", () => {
+  const links = [...html.matchAll(/<a\s([^>]*)>/g)].map((m) => m[1]);
+  assert.deepEqual(
+    links.map((attrs) => attrs.match(/href="([^"]+)"/)[1]),
+    [PAGE_URL, "https://seankhenry.com/?intent=project#contact", "https://github.com/shenrydev/ICP-account-scorer"]
+  );
+  links.forEach((attrs) => assert.match(attrs, /rel="noopener"/));
+  assert.doesNotMatch(html, /target="_blank"/);
+});
+
+// ---- The project ----
+
+test("there are no dependencies to compromise", () => {
+  const pkg = JSON.parse(read("package.json"));
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal(pkg.devDependencies, undefined);
+  assert.equal(pkg.optionalDependencies, undefined);
+  assert.equal(pkg.peerDependencies, undefined);
+  assert.deepEqual(pkg.scripts, { test: "node --test" });
+  assert.deepEqual(Object.keys(pkg).sort(), ["description", "license", "name", "private", "scripts", "version"]);
+});
+
+test("there is no lock file, no installed package folder and no build output", () => {
+  ["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "node_modules", "dist", "build", ".env"].forEach((name) => {
+    assert.equal(fs.existsSync(path.join(root, name)), false, name);
+  });
+});
+
+test("the list of files in the project is pinned", () => {
+  assert.deepEqual(files, [
+    ".gitattributes",
+    ".github/ISSUE_TEMPLATE/bug_report.md",
+    ".github/ISSUE_TEMPLATE/config.yml",
+    ".github/ISSUE_TEMPLATE/feature_request.md",
+    ".github/dependabot.yml",
+    ".github/workflows/test.yml",
+    "CONTRIBUTING.md",
+    "LICENSE",
+    "README.md",
+    "SECURITY.md",
+    "ai.js",
+    "app.js",
+    "chart.js",
+    "csv.js",
+    "guard.js",
+    "index.html",
+    "net.js",
+    "package.json",
+    "report.js",
+    "rules.js",
+    "sample-accounts.csv",
+    "sample.js",
+    "screenshot.png",
+    "share.js",
+    "style.css",
+    "test/ai.test.js",
+    "test/csv.test.js",
+    "test/net.test.js",
+    "test/page.test.js",
+    "test/report.test.js",
+    "test/rules.test.js",
+    "test/sample.test.js",
+    "test/security.test.js",
+    "test/share.test.js",
+  ]);
+});
+
+test("the tests load only Node's own modules and the project's own files", () => {
+  files.filter((name) => name.startsWith("test/")).forEach((name) => {
+    [...read(name).matchAll(/require\("([^"]+)"\)/g)].forEach((m) => {
+      assert.match(m[1], /^(node:(test|assert\/strict|fs|path|vm)|\.\.\/[a-z]+\.js)$/, `${name} requires ${m[1]}`);
+    });
+  });
+});
+
+test("no test calls a real provider: none makes a request of its own", () => {
+  // This file is left out only because it holds the pattern itself.
+  files.filter((name) => name.startsWith("test/") && name !== "test/security.test.js").forEach((name) => {
+    assert.doesNotMatch(read(name), /globalThis\.fetch|\bawait fetch\(|node:https?|node:net|node:dns|node:child_process/, name);
+  });
+});
+
+test("no file holds anything shaped like a real key", () => {
+  for (const name of textFiles) {
+    const text = read(name);
+    assert.doesNotMatch(text, /sk-ant-[A-Za-z0-9_-]{20,}/, name);
+    assert.doesNotMatch(text, /sk-proj-[A-Za-z0-9_-]{20,}/, name);
+    (text.match(/sk-[A-Za-z0-9_-]{20,}/g) || []).forEach((found) => assert.match(found, /^sk-test-/, `${name}: ${found.slice(0, 12)}`));
+  }
+});
+
+test("the test workflow is pinned to a commit, read-only, and runs on Linux and Windows", () => {
+  const workflow = read(".github/workflows/test.yml");
+  const uses = [...workflow.matchAll(/uses:\s*(\S+)/g)].map((m) => m[1]);
+  assert.equal(uses.length, 1);
+  assert.match(uses[0], /^actions\/checkout@[0-9a-f]{40}$/);
+  assert.match(workflow, /permissions:\s*\n\s*contents: read/);
+  assert.match(workflow, /persist-credentials: false/);
+  assert.match(workflow, /os: \[ubuntu-latest, windows-latest\]/);
+  assert.match(workflow, /- run: node --test/);
+  assert.doesNotMatch(workflow, /secrets\.|API_KEY/);
+});
+
+test("no file in the project has a long dash", () => {
+  for (const name of textFiles) {
+    const text = read(name);
+    assert.ok(!text.includes(String.fromCharCode(0x2014)), `${name} has an em dash`);
+    assert.ok(!text.includes(String.fromCharCode(0x2013)), `${name} has an en dash`);
+  }
+});
+
+test("no file name has a character that Windows refuses", () => {
+  files.forEach((name) => assert.match(name, /^[A-Za-z0-9._\/-]+$/, name));
+});
+
+test("the styles set no fixed width that could push a narrow screen sideways, and load nothing", () => {
+  const css = read("style.css");
+  assert.doesNotMatch(css, /(^|[\s;{])(min-)?width:\s*\d{3,}px/);
+  assert.doesNotMatch(css, /@import|url\(|expression\(|javascript:/i);
+});
+
+test("every control on the page has a label, and every button has words on it", () => {
+  const ids = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids, [
+    "file", "paste", "name-column", "icp-name", "missing", "must-mode", "cap", "tier-a", "tier-b", "tier-c", "copy-text",
+    "provider", "model", "api-key", "icp-description", "ai-select", "ai-count", "ai-preview-body",
+  ]);
+  ids.forEach((id) => assert.match(html, new RegExp(`<label for="${id}"`), `${id} has no label`));
+  const buttons = [...html.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)];
+  assert.equal(buttons.length, 13);
+  buttons.forEach((m) => {
+    assert.ok(m[1].trim().length > 3, m[0]);
+    assert.match(m[0], /type="button"/);
+  });
+});
+
+test("no id is used twice on the page", () => {
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("the page says where requests go, what is sent, and that the AI score is advisory", () => {
+  const flat = html.replace(/\s+/g, " ");
+  assert.match(flat, /Requests go straight from your browser to the provider you pick\. There is no server of ours in between/);
+  assert.match(flat, /the columns you tick below, and your profile text\. Nothing else\./);
+  assert.match(flat, /You see the exact first request before anything is sent\./);
+  assert.match(flat, /It is never saved, never put in a link or a download, and it is gone when you reload or press "Forget key"\./);
+  assert.match(flat, /Create a key just for this, with a low spending limit and only the access it needs, and revoke it when you are done\./);
+  assert.match(flat, /text inside your CSV could try to steer it\. The AI score is shown next to the rules score, never in place of it\./);
+});
+
+test("the README gives the same advice about keys", () => {
+  const readme = read("README.md").replace(/\s+/g, " ");
+  assert.match(readme, /restricted/);
+  assert.match(readme, /spending limit/);
+  assert.match(readme, /revoke/);
+});
+
+test("the page says the score is the user's own criteria and not a prediction", () => {
+  assert.match(html.replace(/\s+/g, " "), /It is not a prediction, and it is only as good as the criteria and the data\./);
+  assert.match(html.replace(/\s+/g, " "), /The defaults are examples, not a standard\./);
+});
+
+test("the page and the docs carry no prices and no sales pitch beyond the one footer line", () => {
+  for (const name of ["index.html", "README.md", "SECURITY.md", "CONTRIBUTING.md"]) {
+    assert.doesNotMatch(read(name), /hire me|book a call|pricing|per month|discount|limited time|industry standard|on average|typical(ly)? /i, name);
+  }
+  assert.equal(html.match(/Talk to Sean Henry/g).length, 1);
+});
