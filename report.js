@@ -1,0 +1,200 @@
+// Builds the text the page hands out: the Markdown summary and the rows of
+// the scored CSV. Pure data in, pure text out: no DOM and no network.
+// Every value that came from a file, a link, a text box or a model is
+// escaped before it goes into Markdown, so it cannot add Markdown or HTML,
+// break a table, or become a link. This file is never given an API key.
+(function (root) {
+  "use strict";
+
+  var TITLE = "ICP Account Scorer";
+  var TOP = 10;
+  var DISCLAIMER =
+    "The score is the weighted share of your own criteria that each account met. It is not a prediction, and it is only as good as the criteria and the data.";
+  var AI_NOTE =
+    "The AI score is advisory. It is one model's reading of the columns that were sent, shown next to the rules score and never in place of it.";
+
+  // The columns added to the right of the original ones in the download.
+  var SCORE_HEADERS = ["ICP score", "ICP tier", "Criteria met", "Criteria not met", "Missing fields", "Notes"];
+  var AI_HEADERS = ["AI fit score", "AI reason", "AI opening angle"];
+
+  // Cuts text to a limit without splitting a character in two.
+  function cut(text, limit) {
+    if (text.length <= limit) return text;
+    var kept = text.slice(0, limit);
+    var last = kept.charCodeAt(kept.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) kept = kept.slice(0, -1);
+    return kept + "...";
+  }
+
+  // Makes one value safe to place in Markdown. Backslash goes first so the
+  // escapes added after it are not escaped again.
+  function escapeMarkdown(value, limit) {
+    var text = String(value === undefined || value === null ? "" : value);
+    text = text.replace(/[\u0000-\u001f\u007f\u0085\u2028\u2029]+/g, " ").trim();
+    text = cut(text, limit > 0 ? limit : 300);
+    return text
+      .replace(/\\/g, "\\\\")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/[|`*_\[\]~#]/g, "\\$&")
+      .replace(/\b(https?|ftp|mailto):/gi, "$1\\:")
+      .replace(/\bwww\./gi, function (match) {
+        return match.slice(0, 3) + "\\.";
+      });
+  }
+
+  var esc = escapeMarkdown;
+
+  function plural(count, one, many) {
+    return count + " " + (count === 1 ? one : many);
+  }
+
+  // What to call an account: the cell in the name column, or its row number.
+  function accountName(table, nameIndex, row) {
+    var value = nameIndex >= 0 && table.rows[row] ? table.rows[row][nameIndex] : "";
+    var text = String(value === undefined || value === null ? "" : value).replace(/\s+/g, " ").trim();
+    return text !== "" ? text : "Row " + (row + 2);
+  }
+
+  function scoreText(account) {
+    return account.score === null ? "No score" : String(account.score);
+  }
+
+  // What happened to an account beyond its criteria, in a few words.
+  function notes(account) {
+    var out = [];
+    if (account.disqualified.length > 0) out.push("Disqualified: " + account.disqualified.join("; "));
+    if (account.mustFailed.length > 0) out.push("Must-have not met: " + account.mustFailed.join("; "));
+    if (account.capped) out.push("Score lowered from " + account.raw + " because a must-have was not met");
+    if (account.score === null) out.push("No criterion could be checked");
+    return out.join(". ");
+  }
+
+  // The two settings in plain words.
+  function settingLines(icp) {
+    return [
+      icp.missing === "skip"
+        ? "A criterion whose value is missing is left out of that account's math."
+        : "A criterion whose value is missing counts as not met.",
+      icp.mustMode === "cap"
+        ? "An account that fails a must-have cannot score above " + icp.cap + "."
+        : "An account that fails a must-have is Not a fit.",
+      "Cut-offs: A from " + icp.tiers.a + ", B from " + icp.tiers.b + ", C from " + icp.tiers.c + ". Below " + icp.tiers.c + " is Not a fit.",
+    ];
+  }
+
+  // `context` holds { icp, table, nameIndex, lines, tiers, noScore, ai }.
+  //   lines    the profile in plain words, from describeIcp
+  //   tiers    the tier names in order
+  //   ai       a list with one entry for each row: null or { score, reason, angle }
+  function buildSummary(result, context) {
+    var icp = context.icp;
+    var ai = context.ai || [];
+    var out = ["## " + TITLE + (icp.name ? ": " + esc(icp.name, 80) : ""), ""];
+    out.push(plural(result.total, "account", "accounts") + " scored against " + plural(result.usable, "criterion", "criteria") + ".", "");
+
+    out.push("| Tier | Accounts | Share |", "|---|---|---|");
+    context.tiers.concat(result.counts[context.noScore] > 0 ? [context.noScore] : []).forEach(function (tier) {
+      var count = result.counts[tier];
+      out.push("| " + tier + " | " + count + " | " + (result.total > 0 ? Math.round((100 * count) / result.total) : 0) + "% |");
+    });
+    out.push("");
+
+    out.push("**The profile**", "");
+    if (context.lines.length === 0) out.push("- No criteria yet.");
+    context.lines.forEach(function (line) {
+      out.push("- " + esc(line, 400));
+    });
+    out.push("");
+    settingLines(icp).forEach(function (line) {
+      out.push(line);
+    });
+    out.push("");
+
+    var top = result.order.slice(0, TOP);
+    if (top.length > 0) {
+      out.push("**Top " + top.length + " of " + result.total + "**", "");
+      out.push("| # | Account | Score | Tier | Criteria met | Missing fields |", "|---|---|---|---|---|---|");
+      top.forEach(function (row, index) {
+        var account = result.accounts[row];
+        out.push(
+          "| " + (index + 1) + " | " + esc(accountName(context.table, context.nameIndex, row), 80) + " | " + scoreText(account) + " | " + account.tier + " | " +
+            account.metCount + " of " + account.counted + " | " + (account.missing.length ? esc(account.missing.join(", "), 200) : "None") + " |"
+        );
+      });
+      out.push("");
+    }
+
+    if (result.coverage.length > 0) {
+      out.push("**Data coverage**", "");
+      out.push("| Column | Accounts missing it |", "|---|---|");
+      result.coverage.forEach(function (entry) {
+        var text = entry.found ? entry.missing + " of " + entry.total : "Column not in this file";
+        if (entry.found && entry.unreadable > 0) text += " (" + entry.unreadable + " not a number)";
+        out.push("| " + esc(entry.column, 120) + " | " + text + " |");
+      });
+      out.push("");
+    }
+
+    var withAi = result.order.filter(function (row) {
+      return ai[row];
+    });
+    if (withAi.length > 0) {
+      out.push("**AI reasons for " + plural(withAi.length, "account", "accounts") + "**", "");
+      out.push("| Account | Rules score | AI score | Reason | Opening angle |", "|---|---|---|---|---|");
+      withAi.forEach(function (row) {
+        out.push(
+          "| " + esc(accountName(context.table, context.nameIndex, row), 80) + " | " + scoreText(result.accounts[row]) + " | " + ai[row].score + " | " +
+            esc(ai[row].reason, 420) + " | " + esc(ai[row].angle, 260) + " |"
+        );
+      });
+      out.push("", AI_NOTE, "");
+    }
+
+    out.push(DISCLAIMER);
+    return out.join("\n");
+  }
+
+  // The rows of the download: every original column, then the score columns,
+  // then the AI columns when at least one account has an AI result. Rows stay
+  // in the order of the file, so the download lines up with the original.
+  function buildCsvRows(result, context) {
+    var ai = context.ai || [];
+    var anyAi = ai.some(function (entry) {
+      return Boolean(entry);
+    });
+    var rows = [context.table.headers.concat(SCORE_HEADERS, anyAi ? AI_HEADERS : [])];
+    context.table.rows.forEach(function (cells, row) {
+      var account = result.accounts[row];
+      var line = cells.concat([
+        account.score === null ? "" : account.score,
+        account.tier,
+        account.metCount + " of " + account.counted + (account.met.length ? ": " + account.met.join("; ") : ""),
+        account.notMet.join("; "),
+        account.missing.join("; "),
+        notes(account),
+      ]);
+      if (anyAi) line = line.concat(ai[row] ? [ai[row].score, ai[row].reason, ai[row].angle] : ["", "", ""]);
+      rows.push(line);
+    });
+    return rows;
+  }
+
+  var api = {
+    TITLE: TITLE,
+    TOP: TOP,
+    DISCLAIMER: DISCLAIMER,
+    AI_NOTE: AI_NOTE,
+    SCORE_HEADERS: SCORE_HEADERS,
+    AI_HEADERS: AI_HEADERS,
+    escapeMarkdown: escapeMarkdown,
+    accountName: accountName,
+    notes: notes,
+    settingLines: settingLines,
+    buildSummary: buildSummary,
+    buildCsvRows: buildCsvRows,
+  };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.IcpScorerReport = api;
+})(typeof globalThis !== "undefined" ? globalThis : this);
