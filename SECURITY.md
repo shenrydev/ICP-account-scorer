@@ -1,0 +1,99 @@
+# Security
+
+This tool has two modes, and they make different promises.
+
+- **Rules mode** (the default) sends nothing anywhere.
+- **AI reasons** (optional) sends the data you choose to the model provider you choose, with a key you supply, and only after you preview the first request and confirm.
+
+## What Rules mode does with your data
+
+Nothing leaves your browser.
+
+- There is no server, no database, no login, no cookies, no storage and no analytics.
+- The page has no third-party scripts, fonts or images.
+- Your accounts, your profile and the results live only in the open page. Reload the page and they are gone.
+- The address bar does not change while you type, so nothing you type ends up in browser history.
+- The example is built into the page. Loading it makes no request.
+- A download is built by the page and handed to your browser to save on your device. It happens only when you press the download button, and it makes no request.
+- "Copy summary as Markdown" puts text on your clipboard when you press it, or shows it in a read-only box when the clipboard is not available. The page never reads your clipboard.
+- "Copy link to this ICP" builds a link with the profile after the `#`. Browsers do not send that part of an address to any server. The link holds the profile only: its name, its description, the criteria and the settings. It never holds account data or a key. When someone opens the link, the page reads the profile and then removes it from the address.
+
+## What AI mode does with your data
+
+- A content security policy in `index.html` sets `default-src 'none'` and `connect-src https://api.anthropic.com https://api.openai.com`. Those two hosts are the only places the page can connect to. The browser itself refuses every other address, including this project's author.
+- Requests go straight from your browser to the provider you picked. There is no server of ours in between. We never receive your accounts, your profile or your key.
+- One file, `net.js`, is the only file that makes a request. It can call two fixed addresses, written as constants: `https://api.anthropic.com/v1/messages` and `https://api.openai.com/v1/chat/completions`. Neither is built from anything typed, loaded or received.
+- What is sent, for each account you selected: the columns you ticked, your profile text and the list of criteria, a fixed instruction, and the model id. Nothing else from the file.
+- Before anything is sent, the page states how many requests it will make and to which host, and shows the exact body of the first request. Any change after that removes the preview, and Send needs a fresh one.
+- Requests run three at a time, each with a one minute limit, at most 50 in a run. "Stop" drops what is in flight and sends nothing more. A refused key stops the run at once. A "slow down" reply is retried twice and then stops the run.
+- Requests carry no cookies, follow no redirects and send no referrer.
+
+### Your key
+
+- It is typed into a password field with `autocomplete="off"` and held in one JavaScript variable in the page's memory.
+- It is never written to storage, a cookie, the address, the share link, a download, the summary, the console or any other part of the page.
+- It is passed to one function, the request builder in `ai.js`, which puts it in one header: `x-api-key` for Anthropic, `authorization` for OpenAI. It is never in a request body or an address. The preview is built by a function that is not given the key.
+- "Forget key" and "Clear everything" clear it. It is gone on reload.
+- Error messages are fixed text. A provider's own error text, which could repeat part of a key, is never shown.
+- **Create a restricted key just for this, with a low spending limit and only the access it needs, and revoke it when you are done.**
+
+### What the provider sees
+
+The provider receives the account data you chose to send and handles it under its own terms and data retention settings. This tool has no say in that. Read them before you send data about real companies or people.
+
+## How to check this yourself
+
+1. Open the page, then open your browser's developer tools and select the Network tab.
+2. Load the example, edit the profile, copy a summary, copy a link and download the file. No requests appear.
+3. In AI mode, preview a request. Still no requests. Press Send, and the only requests are to the one provider host you picked.
+4. In the Console tab, run `fetch("https://example.com")`. The browser refuses it and names the policy.
+5. Read the source. It is eleven small files: `index.html`, `guard.js`, `csv.js`, `rules.js`, `sample.js`, `share.js`, `report.js`, `ai.js`, `net.js`, `chart.js`, `app.js`. Search them for `fetch`: it is in `net.js` alone.
+
+You can also download the repo, turn off your internet connection, and open `index.html`. Rules mode works the same.
+
+## What it defends against
+
+| Attack | Defense |
+|---|---|
+| Your accounts being sent somewhere in Rules mode | No code in Rules mode makes a request, and a test runs the page and counts none. The policy would refuse any address but the two provider hosts. |
+| Data being sent to a host other than the provider you picked | The policy's `connect-src` lists exactly two hosts. `net.js` looks the address up by a fixed name in a frozen list of two, and a test checks that no other file can make a request. |
+| More data being sent than you expect | Only ticked columns of selected accounts are sent. The count and the exact first body are shown first, and a change after the preview cancels it. |
+| The key leaking through storage, a link, a download, the page or a log | It lives in one variable. Tests pin every line that uses it, check that no file uses storage, cookies or the console, and run the page to check the key is in no element, link, download or copied text. |
+| The key leaking through an error message | `net.js` drops the text of every error and never reads a header back. `ai.js` answers with fixed messages and never repeats a provider's error text. |
+| The key being used to inject a header | A key must be one line of 8 to 400 printable characters with no spaces, or no request is built. |
+| A CSV cell that tries to instruct the model (prompt injection) | The account is sent as JSON inside one marked block, with `<` and `>` escaped so a cell cannot close the block, and the instruction tells the model to treat it as data. This lowers the risk and does not remove it, so the AI score is advisory, is checked to be a whole number from 0 to 100, is never mixed into the rules score and never changes a tier. |
+| A model reply that holds script, markup or a formula | The reply must be JSON with a whole-number score from 0 to 100 and two pieces of text, or it is not used. Text is cut at a fixed length, stripped of control characters, placed on the page as plain text, escaped in Markdown and neutralized in the CSV. |
+| A hostile shared link: script, markup or odd values after the `#` | One function reads it. It must be `icp=` followed by a base64url list of the exact shape the page writes, no longer than 12,000 characters, with every value of the right type and in range. Anything else is ignored whole. Text from a link only ever becomes the value of a field or plain text. |
+| Script injection into the page from a file, a link or a model | The page never builds HTML from text. Trusted Types is enforced, so browsers that support it refuse to let any script do so. |
+| Running text as code | The policy blocks `eval` and similar. Inline scripts and inline styles are blocked too. |
+| A cell that a spreadsheet would run as a formula when you open the scored CSV | The download is written by one function. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, unless it is a plain signed number or a phone number. |
+| Markdown, markup or a link inside a cell, copied in the summary | Every value goes through one escape function. Line breaks become spaces, so a value cannot start a heading or a table row, and a bare address is not turned into a link. |
+| A very large file or reply that freezes the page | Files over 5 MB are refused, and a file is cut at 10,000 accounts and 60 columns. A reply is cut at a fixed size before it is read. |
+| Another site embedding the tool to trick you (clickjacking) | The page stays hidden unless it is the top-level page. |
+| A download with a misleading name | The download always has one fixed file name. No typed text is used in it. |
+| A value chosen to break the page's own code, such as `__proto__` | Columns are matched by position, the profile is a plain list, and a provider is looked up only among the two the page defines. |
+| A compromised dependency | There are none. |
+| Tracking or data left behind | No cookies, no storage, no analytics, and nothing written to the address while you type. |
+
+Tests in `test/security.test.js`, `test/page.test.js`, `test/ai.test.js` and `test/net.test.js` check these on every change, so a later edit cannot quietly remove one. No test calls a real provider or uses a real key: the sender is tested with a stand-in for the browser's request function.
+
+## Limits you should know
+
+- This is a static page hosted on GitHub Pages. Whoever controls this repository controls what the demo serves, and a page you paste a key into can use that key. If that matters to you, download the files, read them, and run your own copy.
+- A key in a browser page can be read by that page's scripts and by browser extensions you have installed. That is why the advice is a restricted key with a low spending limit, revoked afterwards.
+- A browser or a password manager may still offer to save the key field, even though the page asks it not to.
+- The policy allows the two provider hosts, not just the two addresses. A policy set in a page cannot be narrower than that in every browser, so the single address for each host is fixed in `net.js` and pinned by tests.
+- Marking account data as data lowers the chance that text in a cell steers the model. It cannot rule it out. Treat the AI score, reason and opening angle as a draft to check.
+- The frame protection relies on script, because GitHub Pages cannot send the response header that does this job natively. It fails closed: if scripts are disabled, the page stays hidden.
+- A downloaded file is an ordinary file on your device. It holds your accounts and their scores. Whoever you send it to can read them.
+- A shared link contains the profile. Anyone who has the link can read it, and it is stored in the history of any browser that opens it.
+- Text on your clipboard can be read by whatever you paste it into.
+
+## Supply chain
+
+- Zero runtime dependencies and zero build step. What is in the repo is what runs.
+- The test workflow pins its one GitHub Action to a commit and has read-only permissions. It uses no secrets.
+
+## Reporting a problem
+
+Open a private report from the repository's Security tab, under "Report a vulnerability". Please do not open a public issue for security problems.
