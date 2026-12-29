@@ -91,6 +91,15 @@ for (const provider of ["anthropic", "openai"]) {
   });
 }
 
+test("the Anthropic default is the mid tier model, and the other two stay as suggestions", () => {
+  assert.equal(Ai.PROVIDERS.anthropic.defaultModel, "claude-sonnet-5-6");
+  assert.deepEqual(Ai.PROVIDERS.anthropic.models, ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"]);
+  assert.equal(JSON.parse(Ai.buildBody("anthropic", Ai.PROVIDERS.anthropic.defaultModel, ICP, FIELDS)).model, "claude-sonnet-5-6");
+  // Any other id the user types is still sent as typed.
+  assert.equal(JSON.parse(Ai.buildBody("anthropic", "claude-opus-5-6", ICP, FIELDS)).model, "claude-opus-5-6");
+  assert.equal(Ai.PROVIDERS.openai.defaultModel, "gpt-5-mini");
+});
+
 test("there are two providers at launch", () => {
   assert.deepEqual(Object.keys(Ai.PROVIDERS), ["anthropic", "openai"]);
 });

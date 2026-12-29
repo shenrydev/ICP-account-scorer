@@ -18,8 +18,8 @@
     anthropic: {
       label: "Anthropic",
       // Example defaults. Model names change, so the field is editable.
-      defaultModel: "claude-opus-5-6",
-      models: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
+      defaultModel: "claude-sonnet-5-6",
+      models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"],
       keyHint: "Starts with sk-ant-",
     },
     openai: {
