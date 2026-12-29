@@ -174,7 +174,7 @@ Needs Node 20 or newer. No install step.
 node --test
 ```
 
-There are 718 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
+There are 719 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
 
 ## Files
 

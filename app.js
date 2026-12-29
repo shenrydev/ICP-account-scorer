@@ -879,10 +879,17 @@
     saveFile(Profile.toText(icp), "application/json", PROFILE_NAME, "Saved " + PROFILE_NAME + ". It holds the profile only: no accounts and no key.", "profile-file-status");
   }
 
+  // Takes away the message of an earlier load or save, so it is never on
+  // screen beside the reason a later file was refused.
+  function clearProfileStatus() {
+    byId("profile-file-status").textContent = "";
+  }
+
   // Reads a profile file. The text goes through Profile.fromText, which
   // checks every value the way a shared link is checked and refuses the
   // whole file if one is off. A refused file changes nothing.
   function loadProfileText(text) {
+    clearProfileStatus();
     var read = Profile.fromText(text, Rules.normalizeIcp);
     if (!read.ok) {
       showError("profile-error", read.message);
@@ -1226,6 +1233,7 @@
     event.target.value = "";
     if (file.size > Profile.MAX_BYTES) {
       // An oversized file is refused before it is read.
+      clearProfileStatus();
       showError("profile-error", Profile.TOO_BIG);
       return;
     }
@@ -1234,6 +1242,7 @@
       loadProfileText(String(reader.result));
     };
     reader.onerror = function () {
+      clearProfileStatus();
       showError("profile-error", "That file could not be read.");
     };
     reader.readAsText(file);

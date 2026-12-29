@@ -1234,6 +1234,29 @@ test("an old link still opens the same profile, and a link and a file made now a
   assert.deepEqual(Profile.fromText(page.downloads[0].text, Rules.normalizeIcp).icp, Share.decode(OLD, Rules.normalizeIcp));
 });
 
+test("a refused profile file takes away the message of an earlier good load, and a good load takes away the error", () => {
+  const page = withExample();
+  page.pick("profile-file", Profile.toText(EXAMPLE));
+  assert.equal(page.get("profile-file-status").textContent, "Profile loaded from the file.");
+  page.pick("profile-file", "nope");
+  assert.equal(page.get("profile-error").hidden, false);
+  assert.match(page.get("profile-error").textContent, /not a profile saved by this tool/);
+  assert.equal(page.get("profile-file-status").textContent, "");
+  // The same for a file that is too large, which is refused on another path.
+  page.pick("profile-file", Profile.toText(EXAMPLE));
+  assert.equal(page.get("profile-error").hidden, true);
+  assert.equal(page.get("profile-error").textContent, "");
+  assert.equal(page.get("profile-file-status").textContent, "Profile loaded from the file.");
+  page.pick("profile-file", "{}", Profile.MAX_BYTES + 1);
+  assert.match(page.get("profile-error").textContent, /over 512 KB/);
+  assert.equal(page.get("profile-file-status").textContent, "");
+  // And for the message left by Save profile.
+  page.click("save-profile");
+  assert.match(page.get("profile-file-status").textContent, /^Saved /);
+  page.pick("profile-file", "nope");
+  assert.equal(page.get("profile-file-status").textContent, "");
+});
+
 test("Clear everything clears a profile file message", () => {
   const page = withExample();
   page.pick("profile-file", "nope");
