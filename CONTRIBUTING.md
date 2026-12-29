@@ -12,7 +12,8 @@ Thanks for wanting to help. Small, focused changes are the easiest to review.
 - The scoring rules are in `rules.js`. It has no DOM and no network code, and `test/rules.test.js` covers it.
 - The text sent to a model, the request bodies and the check on every reply are in `ai.js`. It makes no request itself.
 - `net.js` is the only file allowed to make a request, and only to the two fixed provider addresses. A test fails if any other file does.
-- The sample accounts and the example profile are in `sample.js`. They are made up.
+- The backtest's counting is in `backtest.js`, and the profile file is written and read in `profile.js`. Neither has DOM or network code.
+- The sample accounts, their outcomes and the example profile are in `sample.js`. They are made up.
 
 ## Rules for a change
 
@@ -23,6 +24,7 @@ Thanks for wanting to help. Small, focused changes are the easiest to review.
 - The page must keep working from a plain file with no build step.
 - Every change in behavior comes with a test.
 - Sample data is made up. Never commit real account data, and never commit a key.
+- The backtest only counts. It never says a gap is significant, proven or caused by the profile, and a group under the stated floor is marked as too small to read.
 - Plain words in text people read. No em dashes. No statistics or benchmarks stated as fact.
 
 ## Run the tests

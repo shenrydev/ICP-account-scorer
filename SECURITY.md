@@ -15,6 +15,9 @@ Nothing leaves your browser.
 - The address bar does not change while you type, so nothing you type ends up in browser history.
 - The example is built into the page. Loading it makes no request.
 - A download is built by the page and handed to your browser to save on your device. It happens only when you press the download button, and it makes no request.
+- The backtest is counting done in the page, on the accounts and the scores already there. It makes no request, and it is not part of anything AI mode sends.
+- "Save profile as a file" downloads the profile as a JSON file with one fixed name. Like the link, the file holds the profile only: its name, its description, the criteria and the settings. It never holds account data or a key. The code that writes it copies those named parts and nothing else.
+- "Load a profile file" reads a file you pick, here in the page. It is not uploaded. The text must be the exact shape this tool writes, and every value goes through the same checks as a shared link, or the whole file is refused and nothing changes.
 - "Copy summary as Markdown" puts text on your clipboard when you press it, or shows it in a read-only box when the clipboard is not available. The page never reads your clipboard.
 - "Copy link to this ICP" builds a link with the profile after the `#`. Browsers do not send that part of an address to any server. The link holds the profile only: its name, its description, the criteria and the settings. It never holds account data or a key. When someone opens the link, the page reads the profile and then removes it from the address.
 
@@ -44,10 +47,11 @@ The provider receives the account data you chose to send and handles it under it
 ## How to check this yourself
 
 1. Open the page, then open your browser's developer tools and select the Network tab.
-2. Load the example, edit the profile, copy a summary, copy a link and download the file. No requests appear.
+2. Load the example, edit the profile, change the backtest's column and values, copy a summary, copy a link, download the scored file, and save and load a profile file. No requests appear.
 3. In AI mode, preview a request. Still no requests. Press Send, and the only requests are to the one provider host you picked.
 4. In the Console tab, run `fetch("https://example.com")`. The browser refuses it and names the policy.
-5. Read the source. It is eleven small files: `index.html`, `guard.js`, `csv.js`, `rules.js`, `sample.js`, `share.js`, `report.js`, `ai.js`, `net.js`, `chart.js`, `app.js`. Search them for `fetch`: it is in `net.js` alone.
+5. Read the source. It is thirteen small files: `index.html`, `guard.js`, `csv.js`, `rules.js`, `sample.js`, `share.js`, `profile.js`, `backtest.js`, `report.js`, `ai.js`, `net.js`, `chart.js`, `app.js`. Search them for `fetch`: it is in `net.js` alone.
+6. Save a profile as a file and open it in a text editor. It holds the profile and nothing else.
 
 You can also download the repo, turn off your internet connection, and open `index.html`. Rules mode works the same.
 
@@ -64,18 +68,21 @@ You can also download the repo, turn off your internet connection, and open `ind
 | A CSV cell that tries to instruct the model (prompt injection) | The account is sent as JSON inside one marked block, with `<` and `>` escaped so a cell cannot close the block, and the instruction tells the model to treat it as data. This lowers the risk and does not remove it, so the AI score is advisory, is checked to be a whole number from 0 to 100, is never mixed into the rules score and never changes a tier. |
 | A model reply that holds script, markup or a formula | The reply must be JSON with a whole-number score from 0 to 100 and two pieces of text, or it is not used. Text is cut at a fixed length, stripped of control characters, placed on the page as plain text, escaped in Markdown and neutralized in the CSV. |
 | A hostile shared link: script, markup or odd values after the `#` | One function reads it. It must be `icp=` followed by a base64url list of the exact shape the page writes, no longer than 12,000 characters, with every value of the right type and in range. Anything else is ignored whole. Text from a link only ever becomes the value of a field or plain text. |
+| A hostile profile file: markup, script, odd names such as `__proto__`, extra parts, wrong types or a huge file | One function reads it. A file over 512 KB is refused before it is read, and text over that length before it is parsed. The JSON must have exactly the names this tool writes at every level, with numbers as numbers, and then every value passes the same check as a shared link. Anything else is refused whole with a fixed message that repeats nothing from the file, and the profile on the page stays as it was. Text from a file only ever becomes the value of a field or plain text. |
+| Accounts or a key ending up in a profile file | The file is built by a function that is given the profile alone and copies only its named parts. Tests check the saved file for account names and for the key. |
+| An outcome value chosen to break the backtest, such as `__proto__` or markup | Values are compared as text in plain lists, never used as a name to look anything up, and are placed on the page as plain text. |
 | Script injection into the page from a file, a link or a model | The page never builds HTML from text. Trusted Types is enforced, so browsers that support it refuse to let any script do so. |
 | Running text as code | The policy blocks `eval` and similar. Inline scripts and inline styles are blocked too. |
 | A cell that a spreadsheet would run as a formula when you open the scored CSV | The download is written by one function. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, unless it is a plain signed number or a phone number. |
 | Markdown, markup or a link inside a cell, copied in the summary | Every value goes through one escape function. Line breaks become spaces, so a value cannot start a heading or a table row, and a bare address is not turned into a link. |
 | A very large file or reply that freezes the page | Files over 5 MB are refused, and a file is cut at 10,000 accounts and 60 columns. A reply is cut at a fixed size before it is read. |
 | Another site embedding the tool to trick you (clickjacking) | The page stays hidden unless it is the top-level page. |
-| A download with a misleading name | The download always has one fixed file name. No typed text is used in it. |
+| A download with a misleading name | Each of the two downloads, the scored CSV and the profile file, has its own fixed file name. No typed text is used in either. |
 | A value chosen to break the page's own code, such as `__proto__` | Columns are matched by position, the profile is a plain list, and a provider is looked up only among the two the page defines. |
 | A compromised dependency | There are none. |
 | Tracking or data left behind | No cookies, no storage, no analytics, and nothing written to the address while you type. |
 
-Tests in `test/security.test.js`, `test/page.test.js`, `test/ai.test.js` and `test/net.test.js` check these on every change, so a later edit cannot quietly remove one. No test calls a real provider or uses a real key: the sender is tested with a stand-in for the browser's request function.
+Tests in `test/security.test.js`, `test/page.test.js`, `test/profile.test.js`, `test/backtest.test.js`, `test/ai.test.js` and `test/net.test.js` check these on every change, so a later edit cannot quietly remove one. No test calls a real provider or uses a real key: the sender is tested with a stand-in for the browser's request function.
 
 ## Limits you should know
 
@@ -87,6 +94,9 @@ Tests in `test/security.test.js`, `test/page.test.js`, `test/ai.test.js` and `te
 - The frame protection relies on script, because GitHub Pages cannot send the response header that does this job natively. It fails closed: if scripts are disabled, the page stays hidden.
 - A downloaded file is an ordinary file on your device. It holds your accounts and their scores. Whoever you send it to can read them.
 - A shared link contains the profile. Anyone who has the link can read it, and it is stored in the history of any browser that opens it.
+- A profile file is an ordinary file on your device. It holds the profile, including its description. Whoever you send it to can read it.
+- A profile file from someone else can only change the profile on the page: the criteria, the weights, the settings and the text. Read the criteria after you load one, as you would with a link.
+- The backtest shows counts from your own file on your own screen. It is included in the summary you copy and the file you download, so check both before you share them.
 - Text on your clipboard can be read by whatever you paste it into.
 
 ## Supply chain
