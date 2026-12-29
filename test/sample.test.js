@@ -11,10 +11,10 @@ const table = Csv.parse(Sample.TEXT);
 const icp = Rules.normalizeIcp(Sample.ICP);
 const result = Rules.scoreAll(icp, table);
 
-test("the sample has 60 accounts and the seven columns the README names", () => {
+test("the sample has 60 accounts and the eight columns the README names", () => {
   assert.equal(table.ok, true);
   assert.equal(table.rows.length, 60);
-  assert.deepEqual(table.headers, ["company", "industry", "employees", "country", "annual revenue band", "tech used", "last funding year"]);
+  assert.deepEqual(table.headers, ["company", "industry", "employees", "country", "annual revenue band", "tech used", "last funding year", "outcome"]);
 });
 
 test("the sample file in the repo holds the same rows as the built-in example", () => {
@@ -35,7 +35,8 @@ test("the sample holds no web address, email address, phone number or formula", 
 
 test("the sample has gaps, as a real export does", () => {
   const blanks = table.rows.reduce((count, row) => count + row.filter((cell) => cell === "").length, 0);
-  assert.equal(blanks, 20);
+  assert.equal(blanks, 25);
+  assert.equal(table.rows.filter((row) => row[7] === "").length, 5);
   assert.equal(table.rows.filter((row) => row[2] === "about 200").length, 1);
 });
 

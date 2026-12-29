@@ -156,8 +156,8 @@ test("the download keeps every original column and adds six score columns", () =
   assert.deepEqual(rows[0], table.headers.concat(["ICP score", "ICP tier", "Criteria met", "Criteria not met", "Missing fields", "Notes"]));
   assert.equal(rows.length, 61);
   rows.slice(1).forEach((row, index) => {
-    assert.equal(row.length, 13);
-    assert.deepEqual(row.slice(0, 7), table.rows[index]);
+    assert.equal(row.length, 14);
+    assert.deepEqual(row.slice(0, 8), table.rows[index]);
   });
 });
 
@@ -166,7 +166,7 @@ test("the download's rows are in the order of the file", () => {
 });
 
 test("the download's first row holds the first account's score, tier and reasons", () => {
-  assert.deepEqual(rows[1].slice(7), [
+  assert.deepEqual(rows[1].slice(8), [
     39,
     "Not a fit",
     "4 of 6: employees is between 50 and 500; country is one of: United States, Canada, United Kingdom; last funding year is at least 2022; annual revenue band is not blank",
@@ -177,18 +177,18 @@ test("the download's first row holds the first account's score, tier and reasons
 });
 
 test("the score is written as a number and a missing score as an empty cell", () => {
-  rows.slice(1).forEach((row) => assert.equal(typeof row[7], "number"));
+  rows.slice(1).forEach((row) => assert.equal(typeof row[8], "number"));
   const blank = Rules.blankIcp();
   const none = Report.buildCsvRows(Rules.scoreAll(blank, table), context({ icp: blank }));
-  assert.equal(none[1][7], "");
-  assert.equal(none[1][8], "No score");
-  assert.equal(none[1][12], "No criterion could be checked");
+  assert.equal(none[1][8], "");
+  assert.equal(none[1][9], "No score");
+  assert.equal(none[1][13], "No criterion could be checked");
 });
 
 test("a disqualified account says why in its notes", () => {
   const index = result.accounts.findIndex((a) => a.disqualified.length > 0);
-  assert.match(rows[index + 1][12], /^Disqualified: tech used contains any of: Spreadsheets only/);
-  assert.equal(rows[index + 1][7], 0);
+  assert.match(rows[index + 1][13], /^Disqualified: tech used contains any of: Spreadsheets only/);
+  assert.equal(rows[index + 1][8], 0);
 });
 
 test("the three AI columns are added only when an account has an AI result", () => {
@@ -196,10 +196,10 @@ test("the three AI columns are added only when an account has an AI result", () 
   const ai = [];
   ai[2] = { score: 71, reason: "Fits.", angle: "Ask." };
   const withAi = Report.buildCsvRows(result, context({ ai }));
-  assert.deepEqual(withAi[0].slice(13), ["AI fit score", "AI reason", "AI opening angle"]);
-  assert.deepEqual(withAi[3].slice(13), [71, "Fits.", "Ask."]);
-  assert.deepEqual(withAi[1].slice(13), ["", "", ""]);
-  withAi.forEach((row) => assert.equal(row.length, 16));
+  assert.deepEqual(withAi[0].slice(14), ["AI fit score", "AI reason", "AI opening angle"]);
+  assert.deepEqual(withAi[3].slice(14), [71, "Fits.", "Ask."]);
+  assert.deepEqual(withAi[1].slice(14), ["", "", ""]);
+  withAi.forEach((row) => assert.equal(row.length, 17));
 });
 
 test("a formula in an original cell, a column name, a criterion or a model's reply is neutralized in the file", () => {

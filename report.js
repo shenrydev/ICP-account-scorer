@@ -16,6 +16,8 @@
   // The columns added to the right of the original ones in the download.
   var SCORE_HEADERS = ["ICP score", "ICP tier", "Criteria met", "Criteria not met", "Missing fields", "Notes"];
   var AI_HEADERS = ["AI fit score", "AI reason", "AI opening angle"];
+  // One more column when a backtest is on: what the outcome cell counted as.
+  var BACKTEST_HEADER = "Backtest outcome";
 
   // Cuts text to a limit without splitting a character in two.
   function cut(text, limit) {
@@ -84,7 +86,35 @@
     ];
   }
 
-  // `context` holds { icp, table, nameIndex, lines, tiers, noScore, ai }.
+  // The backtest as Markdown: the win rate in each tier and for each
+  // criterion, with the counts and the notes about groups too small to read.
+  // `backtest` is what run in backtest.js returns.
+  function backtestLines(backtest) {
+    var out = ["**Backtest against the column " + esc(backtest.column, 120) + "**", "", backtest.headline, ""];
+    out.push("| Tier | Accounts | With an outcome | Won | Lost | Win rate | Note |", "|---|---|---|---|---|---|---|");
+    backtest.tiers.forEach(function (entry) {
+      out.push(
+        "| " + entry.tier + " | " + entry.accounts + " | " + entry.decided + " | " + entry.won + " | " + entry.lost + " | " +
+          (entry.rate === null ? "None" : entry.rate + "%") + " | " + entry.note + " |"
+      );
+    });
+    out.push("", backtest.verdict.text, "");
+    if (backtest.criteria.length > 0 && backtest.decided > 0) {
+      if (backtest.warning !== "") out.push(backtest.warning, "");
+      out.push("| Criterion | Won when met | Won when not met | Gap | Note |", "|---|---|---|---|---|");
+      backtest.criteria.forEach(function (row) {
+        out.push(
+          "| " + esc(row.label, 400) + (row.role === "disqualify" ? " (disqualifier)" : "") + " | " + row.metText + " | " + row.notMetText + " | " + row.gapText + " | " + row.note + " |"
+        );
+      });
+      out.push("");
+    }
+    out.push(backtest.note, "");
+    return out;
+  }
+
+  // `context` holds { icp, table, nameIndex, lines, tiers, noScore, ai, backtest }.
+  //   backtest null, or what run in backtest.js returns
   //   lines    the profile in plain words, from describeIcp
   //   tiers    the tier names in order
   //   ai       a list with one entry for each row: null or { score, reason, angle }
@@ -137,6 +167,10 @@
       out.push("");
     }
 
+    if (context.backtest && context.backtest.ok) backtestLines(context.backtest).forEach(function (line) {
+      out.push(line);
+    });
+
     var withAi = result.order.filter(function (row) {
       return ai[row];
     });
@@ -157,14 +191,16 @@
   }
 
   // The rows of the download: every original column, then the score columns,
-  // then the AI columns when at least one account has an AI result. Rows stay
+  // then what the outcome counted as when a backtest is on, then the AI
+  // columns when at least one account has an AI result. Rows stay
   // in the order of the file, so the download lines up with the original.
   function buildCsvRows(result, context) {
     var ai = context.ai || [];
     var anyAi = ai.some(function (entry) {
       return Boolean(entry);
     });
-    var rows = [context.table.headers.concat(SCORE_HEADERS, anyAi ? AI_HEADERS : [])];
+    var backtest = context.backtest && context.backtest.ok ? context.backtest : null;
+    var rows = [context.table.headers.concat(SCORE_HEADERS, backtest ? [BACKTEST_HEADER] : [], anyAi ? AI_HEADERS : [])];
     context.table.rows.forEach(function (cells, row) {
       var account = result.accounts[row];
       var line = cells.concat([
@@ -175,6 +211,7 @@
         account.missing.join("; "),
         notes(account),
       ]);
+      if (backtest) line.push(backtest.outcomes[row] === "won" ? "Won" : backtest.outcomes[row] === "lost" ? "Lost" : "Left out");
       if (anyAi) line = line.concat(ai[row] ? [ai[row].score, ai[row].reason, ai[row].angle] : ["", "", ""]);
       rows.push(line);
     });
@@ -188,6 +225,7 @@
     AI_NOTE: AI_NOTE,
     SCORE_HEADERS: SCORE_HEADERS,
     AI_HEADERS: AI_HEADERS,
+    BACKTEST_HEADER: BACKTEST_HEADER,
     escapeMarkdown: escapeMarkdown,
     accountName: accountName,
     notes: notes,
