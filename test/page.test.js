@@ -1051,6 +1051,68 @@ test("the outcome column is not ticked for sending, and the backtest never reach
   page.requests.forEach((request) => assert.doesNotMatch(request.init.body, /outcome|"Won"|"Lost"|Backtest/));
 });
 
+test("a criterion on the outcome column does not tick that column for sending", async () => {
+  const page = withExample(() => anthropicOk(good));
+  page.choose("c5-column", "outcome");
+  page.choose("c5-op", "notblank");
+  assert.equal(page.get("backtest-warning").hidden, false);
+  // The criterion is complete and in use, and its column is still left unticked.
+  assert.equal(page.get("col-7").checked, false);
+  assert.equal(page.get("outcome-column").value, "7");
+  page.type("api-key", KEY);
+  page.type("ai-count", "2");
+  page.click("ai-preview");
+  assert.doesNotMatch(page.get("ai-preview-what").textContent, /outcome/);
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 2);
+  page.requests.forEach((request) => {
+    const content = JSON.parse(request.init.body).messages[0].content;
+    const block = JSON.parse(content.slice(content.indexOf("<account_data>") + 15, content.indexOf("</account_data>")));
+    assert.ok(Object.keys(block).length > 0);
+    Object.keys(block).forEach((key) => assert.doesNotMatch(key, /outcome/));
+    assert.doesNotMatch(JSON.stringify(block), /Won|Lost|Open/);
+  });
+});
+
+test("the outcome column is in a request only after the user ticks it", async () => {
+  const page = withExample(() => anthropicOk(good));
+  page.choose("c5-column", "outcome");
+  page.choose("c5-op", "notblank");
+  page.type("api-key", KEY);
+  page.type("ai-count", "2");
+  const blocks = () => page.requests.map((request) => {
+    const content = JSON.parse(request.init.body).messages[0].content;
+    return JSON.parse(content.slice(content.indexOf("<account_data>") + 15, content.indexOf("</account_data>")));
+  });
+  page.click("ai-preview");
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 2);
+  blocks().forEach((block) => assert.ok(!Object.keys(block).some((key) => /outcome/.test(key))));
+  page.tick("col-7", true);
+  page.click("ai-preview");
+  assert.match(page.get("ai-preview-what").textContent, /outcome/);
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 4);
+  blocks().slice(2).forEach((block) => assert.ok(Object.keys(block).some((key) => /outcome$/.test(key))));
+});
+
+test("a file whose outcome column is picked by hand keeps it unticked when a criterion uses it", () => {
+  const page = openPage();
+  page.paste("company,industry,result\nA,Software,Won\nB,Retail,Lost\n");
+  page.click("add-criterion");
+  page.choose("c0-column", "result");
+  page.choose("c0-op", "notblank");
+  page.choose("outcome-column", "2");
+  assert.equal(page.get("col-0").checked, true);
+  assert.equal(page.get("col-2").checked, false);
+  // With no outcome column the same criterion does tick it, as before.
+  page.choose("outcome-column", "-1");
+  assert.equal(page.get("col-2").checked, true);
+});
+
 // ---- The profile file ----
 
 test("Save profile hands over one file with a fixed name that holds the profile and nothing else", () => {

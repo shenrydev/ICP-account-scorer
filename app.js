@@ -897,15 +897,18 @@
   // ---- AI reasons -------------------------------------------------------
 
   // The columns ticked for sending when the user has not chosen: the
-  // account name and the columns the profile uses.
+  // account name and the columns the profile uses, less the outcome column.
   function defaultAiColumns() {
     if (table === null) return [];
     var picked = [];
-    if (nameIndex >= 0) picked.push(table.headers[nameIndex]);
+    // The outcome column is never ticked here, even when a criterion checks
+    // it or it is the name column. It is sent only if the user ticks it.
+    if (nameIndex >= 0 && nameIndex !== outcomeIndex) picked.push(table.headers[nameIndex]);
     icp.criteria.forEach(function (criterion) {
       if (Rules.incompleteReason(criterion) !== "") return;
       var position = Rules.matchHeader(table.headers, criterion.column);
-      if (position >= 0 && picked.indexOf(table.headers[position]) === -1) picked.push(table.headers[position]);
+      if (position < 0 || position === outcomeIndex) return;
+      if (picked.indexOf(table.headers[position]) === -1) picked.push(table.headers[position]);
     });
     return picked;
   }
