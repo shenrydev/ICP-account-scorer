@@ -72,6 +72,19 @@
           <select id="name-column" aria-describedby="name-help"></select>
           <p class="help" id="name-help">A guess from the column names. Change it if it is wrong.</p>
         </div>
+        <div class="field" id="outcome-field" hidden>
+          <label for="outcome-column">Column that says won or lost (optional, for a backtest)</label>
+          <select id="outcome-column" aria-describedby="outcome-help"></select>
+          <p class="help" id="outcome-help">
+            If your file says which accounts you won and lost, pick that column to check the tiers
+            against what happened. "None" turns the backtest off.
+          </p>
+        </div>
+        <fieldset id="outcome-values" class="outcome-values" hidden>
+          <legend>What each value in that column counts as</legend>
+          <div id="outcome-list" class="settings"></div>
+          <p class="help" id="outcome-values-help"></p>
+        </fieldset>
       </section>
 
       <section id="profile" class="panel no-print" aria-labelledby="profile-title">
@@ -132,6 +145,22 @@
           <p class="help" id="tier-help">A score below the C cut-off is Not a fit.</p>
           <p id="tier-error" class="error" role="alert" hidden></p>
         </fieldset>
+
+        <h3 id="profile-file-title">Save or load this profile</h3>
+        <p class="help" id="profile-file-help">
+          A profile file holds the profile only: its name, its description, the criteria and the
+          settings. It never holds your accounts or a key. Nothing is uploaded: the file is written
+          and read here in the page.
+        </p>
+        <div class="actions">
+          <button type="button" id="save-profile" class="button">Save profile as a file</button>
+          <span id="profile-file-status" class="help" role="status"></span>
+        </div>
+        <div class="field">
+          <label for="profile-file">Load a profile file</label>
+          <input id="profile-file" type="file" accept=".json,application/json" aria-describedby="profile-file-help" />
+        </div>
+        <p id="profile-error" class="error" role="alert" hidden></p>
       </section>
 
       <section id="results" class="results" aria-labelledby="results-title" tabindex="-1">
@@ -189,6 +218,47 @@
               </thead>
               <tbody id="coverage-rows"></tbody>
             </table>
+          </div>
+
+          <div id="backtest" hidden>
+            <h3 id="backtest-title">Backtest: the tiers against what happened</h3>
+            <p class="body" id="backtest-headline"></p>
+            <p class="body" id="backtest-verdict"></p>
+            <div id="backtest-tables">
+              <div class="table-wrap" id="backtest-tier-wrap" tabindex="0" role="region" aria-labelledby="backtest-title">
+                <table id="backtest-tier-table" class="backtest" aria-labelledby="backtest-title">
+                  <thead>
+                    <tr>
+                      <th scope="col">Tier</th>
+                      <th scope="col">Accounts</th>
+                      <th scope="col">With an outcome</th>
+                      <th scope="col">Won</th>
+                      <th scope="col">Lost</th>
+                      <th scope="col">Win rate</th>
+                      <th scope="col" class="wrap">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody id="backtest-tier-rows"></tbody>
+                </table>
+              </div>
+              <p class="help warn" id="backtest-warning" hidden></p>
+              <div class="table-wrap" id="backtest-criteria-wrap" tabindex="0" role="region" aria-label="Win rate for each criterion">
+                <table id="backtest-criteria-table" class="backtest">
+                  <caption>Win rate for each criterion</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" class="wrap">Criterion</th>
+                      <th scope="col">Won when met</th>
+                      <th scope="col">Won when not met</th>
+                      <th scope="col">Gap</th>
+                      <th scope="col" class="wrap">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody id="backtest-criteria-rows"></tbody>
+                </table>
+              </div>
+            </div>
+            <p class="help" id="backtest-note"></p>
           </div>
 
           <h3 id="accounts-title">Every account</h3>
@@ -336,6 +406,12 @@
             compares without regard to capitals or extra spaces.
           </li>
           <li>
+            <strong>Backtest.</strong> Optional. If a column says which accounts were won and lost,
+            the win rate is won / (won + lost) for each tier, and for each criterion when it was met
+            against when it was not. Blanks and other values are left out and counted. A group with
+            fewer than 5 accounts that have an outcome is marked as too small to read.
+          </li>
+          <li>
             <strong>AI score.</strong> Written by the model you chose from the columns you sent. It
             is checked to be a whole number from 0 to 100 and is never mixed into the rules score.
           </li>
@@ -349,9 +425,16 @@
           <li>The weights and cut-offs are yours. The defaults are examples, not a standard.</li>
           <li>"Is one of" needs the whole cell to match. Use "contains any of" for cells that hold a list.</li>
           <li>Files over 5 MB, 10,000 accounts or 60 columns are refused or cut, and the page says so.</li>
+          <li>
+            The backtest counts what happened in one file. It makes no claim that a gap is real or
+            that the profile caused it, and small groups move a lot with one account.
+          </li>
           <li>AI mode sends at most 50 accounts in one run, a few at a time, and costs whatever your provider charges.</li>
           <li>A model can be wrong, can be steered by text in a cell, and may answer differently each time.</li>
-          <li>Nothing is saved. Reload the page and the accounts, the profile, the results and the key are gone.</li>
+          <li>
+            Nothing is saved by the page. Reload it and the accounts, the profile, the results and
+            the key are gone, unless you saved the profile as a file or copied a link.
+          </li>
         </ul>
       </section>
 
@@ -371,6 +454,8 @@
     <script src="rules.js"></script>
     <script src="sample.js"></script>
     <script src="share.js"></script>
+    <script src="profile.js"></script>
+    <script src="backtest.js"></script>
     <script src="report.js"></script>
     <script src="ai.js"></script>
     <script src="net.js"></script>

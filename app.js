@@ -9,12 +9,15 @@
   var Rules = window.IcpScorerRules;
   var Sample = window.IcpScorerSample;
   var Share = window.IcpScorerShare;
+  var Profile = window.IcpScorerProfile;
+  var Backtest = window.IcpScorerBacktest;
   var Report = window.IcpScorerReport;
   var Ai = window.IcpScorerAi;
   var Net = window.IcpScorerNet;
   var Chart = window.IcpScorerChart;
 
   var CSV_NAME = "icp-account-scorer-results.csv";
+  var PROFILE_NAME = Profile.FILE_NAME;
   // How many accounts the table shows at first, and adds each time.
   var PAGE = 50;
 
@@ -27,6 +30,14 @@
   var sortUp = true;
   var shown = PAGE;
   var columnNotes = {};
+
+  // The backtest. `outcomeIndex` is the position of the column that says won
+  // or lost, or -1 for none. `outcomeSides` holds "won", "lost" or "skip"
+  // for each value in `outcomeValues.values`, by position.
+  var outcomeIndex = -1;
+  var outcomeValues = null;
+  var outcomeSides = [];
+  var backtest = null;
 
   // The AI mode. `aiResults` and `aiNotes` hold one entry for each row.
   var aiResults = [];
@@ -141,6 +152,7 @@
     shown = PAGE;
     sortKey = "rank";
     sortUp = true;
+    setOutcomeColumn(Backtest.guessColumn(table.headers));
     renderLoad();
     renderEditor();
     recompute();
@@ -151,9 +163,12 @@
     var info = byId("file-info");
     info.hidden = table === null;
     byId("name-field").hidden = table === null;
+    byId("outcome-field").hidden = table === null;
+    renderOutcome();
     if (table === null) {
       info.textContent = "";
       empty(byId("name-column"));
+      empty(byId("outcome-column"));
       return;
     }
     var text = plural(table.rows.length, "account", "accounts") + " and " + plural(table.headers.length, "column", "columns") + " loaded from " + table.name + ".";
@@ -166,6 +181,72 @@
       }),
       String(nameIndex)
     );
+    fillSelect(
+      byId("outcome-column"),
+      [["-1", "None"]].concat(
+        table.headers.map(function (header, index) {
+          return [String(index), header];
+        })
+      ),
+      String(outcomeIndex)
+    );
+  }
+
+  // ---- The backtest's column and values ---------------------------------
+
+  // Picks the outcome column and makes a first guess at what each of its
+  // values counts as. -1 turns the backtest off.
+  function setOutcomeColumn(position) {
+    outcomeIndex = table !== null && Math.floor(position) === position && position >= 0 && position < table.headers.length ? position : -1;
+    outcomeValues = outcomeIndex === -1 ? null : Backtest.listValues(table.rows, outcomeIndex);
+    outcomeSides = outcomeValues === null ? [] : outcomeValues.values.map(function (entry) {
+      return Backtest.guessSide(entry.folded);
+    });
+  }
+
+  // The folded values on one side of the picker.
+  function outcomeList(side) {
+    if (outcomeValues === null) return [];
+    return outcomeValues.values
+      .filter(function (entry, index) {
+        return outcomeSides[index] === side;
+      })
+      .map(function (entry) {
+        return entry.folded;
+      });
+  }
+
+  // One labelled choice for each value seen in the outcome column.
+  function renderOutcome() {
+    var box = byId("outcome-values");
+    var list = byId("outcome-list");
+    empty(list);
+    box.hidden = outcomeValues === null;
+    if (outcomeValues === null) {
+      byId("outcome-values-help").textContent = "";
+      return;
+    }
+    outcomeValues.values.forEach(function (entry, index) {
+      var select = make("select");
+      fillSelect(
+        select,
+        Backtest.SIDES.map(function (side) {
+          return [side, Backtest.SIDE_LABELS[side]];
+        }),
+        outcomeSides[index]
+      );
+      select.addEventListener("change", function () {
+        if (Backtest.SIDES.indexOf(select.value) !== -1) outcomeSides[index] = select.value;
+        recompute();
+      });
+      list.appendChild(field("\"" + cut(entry.text, 60) + "\" (" + plural(entry.count, "account", "accounts") + ")", select, "outcome-value-" + index));
+    });
+    var help = outcomeValues.values.length === 0 ? "Every cell in this column is blank, so there is nothing to backtest." : "A first guess from the words. Change any that are wrong.";
+    help += " " + plural(outcomeValues.blank, "blank cell is", "blank cells are") + " always left out.";
+    if (outcomeValues.unlisted > 0)
+      help += " This column has " + plural(outcomeValues.unlisted, "more value", "more values") + " in " + plural(outcomeValues.unlistedCount, "account", "accounts") +
+        " that are not listed here and are left out. Only the " + Backtest.MAX_VALUES + " most common are listed.";
+    byId("outcome-values-help").textContent = help;
   }
 
   // ---- The profile editor -----------------------------------------------
@@ -383,13 +464,13 @@
       setStatus("profile-status", "A profile can hold " + Rules.LIMITS.criteria + " criteria at most.");
       return;
     }
-    // The first column that is not the account name and is not used yet.
+    // The first column that is not the account name, is not the outcome and is not used yet.
     var used = icp.criteria.map(function (criterion) {
       return Rules.matchHeader(table.headers, criterion.column);
     });
     var position = -1;
     for (var i = 0; i < table.headers.length; i++) {
-      if (i !== nameIndex && used.indexOf(i) === -1) {
+      if (i !== nameIndex && i !== outcomeIndex && used.indexOf(i) === -1) {
         position = i;
         break;
       }
@@ -405,11 +486,21 @@
   // ---- Results ----------------------------------------------------------
 
   function context() {
-    return { icp: icp, table: table, nameIndex: nameIndex, lines: Rules.describeIcp(icp), tiers: Rules.TIERS, noScore: Rules.NO_SCORE, ai: aiResults };
+    return { icp: icp, table: table, nameIndex: nameIndex, lines: Rules.describeIcp(icp), tiers: Rules.TIERS, noScore: Rules.NO_SCORE, ai: aiResults, backtest: backtest };
+  }
+
+  // Counts the win rate by tier and by criterion, when a column is picked.
+  function runBacktest() {
+    if (result === null || result.usable === 0 || outcomeIndex === -1) return null;
+    var circular = icp.criteria.some(function (criterion) {
+      return Rules.incompleteReason(criterion) === "" && Rules.matchHeader(table.headers, criterion.column) === outcomeIndex;
+    });
+    return Backtest.run(result, table, outcomeIndex, outcomeList("won"), outcomeList("lost"), { tiers: Rules.TIERS, noScore: Rules.NO_SCORE, circular: circular });
   }
 
   function recompute() {
     result = table === null ? null : Rules.scoreAll(icp, table);
+    backtest = runBacktest();
     if (!aiColumnsTouched) renderAiColumns();
     renderResults();
     updatePlanNote();
@@ -427,10 +518,11 @@
     return "tier tier-" + (tier === "A" ? "a" : tier === "B" ? "b" : tier === "C" ? "c" : "none");
   }
 
-  function addRow(body, cells) {
+  // Adds a table row. `lastClass` and `firstClass` are for cells of words.
+  function addRow(body, cells, lastClass, firstClass) {
     var row = make("tr");
     cells.forEach(function (text, index) {
-      var cell = make(index === 0 ? "th" : "td", "", text);
+      var cell = make(index === 0 ? "th" : "td", index === 0 ? firstClass || "" : index === cells.length - 1 ? lastClass || "" : "", text);
       if (index === 0) cell.setAttribute("scope", "row");
       row.appendChild(cell);
     });
@@ -472,6 +564,36 @@
       if (entry.found && entry.unreadable > 0) text += " (" + entry.unreadable + " not a number)";
       addRow(body, [entry.column, text, entry.found ? share(entry.missing, entry.total) : "100%"]);
     });
+  }
+
+  function renderBacktest() {
+    var box = byId("backtest");
+    box.hidden = backtest === null;
+    if (backtest === null) return;
+    var tierBody = byId("backtest-tier-rows");
+    var criteriaBody = byId("backtest-criteria-rows");
+    empty(tierBody);
+    empty(criteriaBody);
+    byId("backtest-tables").hidden = !backtest.ok;
+    if (!backtest.ok) {
+      // A column is picked but there is nothing to count yet.
+      byId("backtest-headline").textContent = backtest.message;
+      byId("backtest-verdict").textContent = "";
+      byId("backtest-note").textContent = "";
+      return;
+    }
+    byId("backtest-headline").textContent = "Checked against the column \"" + cut(backtest.column, 60) + "\". " + backtest.headline;
+    byId("backtest-verdict").textContent = backtest.verdict.text;
+    backtest.tiers.forEach(function (entry) {
+      addRow(tierBody, [entry.tier, String(entry.accounts), String(entry.decided), String(entry.won), String(entry.lost), entry.rate === null ? "None" : entry.rate + "%", entry.note], "wrap");
+    });
+    byId("backtest-warning").hidden = backtest.warning === "";
+    byId("backtest-warning").textContent = backtest.warning;
+    byId("backtest-criteria-wrap").hidden = backtest.decided === 0 || backtest.criteria.length === 0;
+    backtest.criteria.forEach(function (row) {
+      addRow(criteriaBody, [row.label + (row.role === "disqualify" ? " (disqualifier)" : ""), row.metText, row.notMetText, row.gapText, row.note], "wrap", "wrap");
+    });
+    byId("backtest-note").textContent = backtest.note;
   }
 
   function anyAi() {
@@ -640,6 +762,7 @@
     byId("results-body").hidden = !any;
     byId("copy-box").hidden = true;
     if (!any) {
+      byId("backtest").hidden = true;
       byId("results-empty").textContent =
         table === null
           ? "Load accounts and add a criterion to see scores. There is nothing to show yet."
@@ -657,6 +780,7 @@
     byId("results-note").textContent = note;
     renderTiers();
     renderCoverage();
+    renderBacktest();
     renderAccounts();
   }
 
@@ -697,8 +821,8 @@
   }
 
   // The download is built in the browser and saved straight to the device,
-  // always under the one fixed name above.
-  function saveFile(text, type, fileName, doneMessage) {
+  // always under one of the two fixed names above.
+  function saveFile(text, type, fileName, doneMessage, statusId) {
     try {
       var blob = new Blob([text], { type: type });
       var url = URL.createObjectURL(blob);
@@ -711,9 +835,9 @@
       setTimeout(function () {
         URL.revokeObjectURL(url);
       }, 1000);
-      setStatus("copy-status", doneMessage);
+      setStatus(statusId, doneMessage);
     } catch (error) {
-      setStatus("copy-status", "The download did not work in this browser.");
+      setStatus(statusId, "The download did not work in this browser.");
     }
   }
 
@@ -730,16 +854,43 @@
   function readHash() {
     var loaded = Share.decode(location.hash, Rules.normalizeIcp);
     if (loaded === null) return false;
-    icp = loaded;
     try {
       history.replaceState(null, "", location.href.split("#")[0]);
     } catch (error) {
       // Some browsers refuse this for local files. The tool still works.
     }
+    useProfile(loaded);
+    return true;
+  }
+
+  // Replaces the profile with one that has passed every check, from a link
+  // or a file. The accounts and the outcome column stay as they are.
+  function useProfile(loaded) {
+    icp = loaded;
     syncProfileInputs();
     invalidatePreview();
     renderEditor();
     recompute();
+  }
+
+  // The profile as a file, built from the profile alone: Profile.toText is
+  // given no accounts and no key.
+  function saveProfile() {
+    saveFile(Profile.toText(icp), "application/json", PROFILE_NAME, "Saved " + PROFILE_NAME + ". It holds the profile only: no accounts and no key.", "profile-file-status");
+  }
+
+  // Reads a profile file. The text goes through Profile.fromText, which
+  // checks every value the way a shared link is checked and refuses the
+  // whole file if one is off. A refused file changes nothing.
+  function loadProfileText(text) {
+    var read = Profile.fromText(text, Rules.normalizeIcp);
+    if (!read.ok) {
+      showError("profile-error", read.message);
+      return false;
+    }
+    hideError("profile-error");
+    useProfile(read.icp);
+    setStatus("profile-file-status", "Profile loaded from the file." + (table === null ? " Load your accounts to score them." : ""));
     return true;
   }
 
@@ -977,12 +1128,15 @@
     forgetKey();
     table = null;
     nameIndex = -1;
+    setOutcomeColumn(-1);
     icp = Rules.blankIcp();
     result = null;
     columnNotes = {};
     byId("paste").value = "";
     byId("file").value = "";
+    byId("profile-file").value = "";
     hideError("load-error");
+    hideError("profile-error");
     syncProfileInputs();
     renderLoad();
     renderEditor();
@@ -1053,7 +1207,34 @@
     changed(false);
   });
 
+  byId("outcome-column").addEventListener("change", function () {
+    setOutcomeColumn(Number(byId("outcome-column").value));
+    renderOutcome();
+    recompute();
+  });
+
   byId("add-criterion").addEventListener("click", addCriterion);
+
+  byId("save-profile").addEventListener("click", saveProfile);
+
+  byId("profile-file").addEventListener("change", function (event) {
+    var file = event.target.files && event.target.files[0];
+    if (!file) return;
+    event.target.value = "";
+    if (file.size > Profile.MAX_BYTES) {
+      // An oversized file is refused before it is read.
+      showError("profile-error", Profile.TOO_BIG);
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      loadProfileText(String(reader.result));
+    };
+    reader.onerror = function () {
+      showError("profile-error", "That file could not be read.");
+    };
+    reader.readAsText(file);
+  });
 
   byId("icp-name").addEventListener("input", function () {
     icp.name = byId("icp-name").value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, Rules.LIMITS.name);
@@ -1116,7 +1297,7 @@
   byId("save-csv").addEventListener("click", function () {
     if (!hasScores()) return;
     var rows = Report.buildCsvRows(result, context());
-    saveFile("\ufeff" + Csv.serialize(rows), "text/csv;charset=utf-8", CSV_NAME, "Saved " + CSV_NAME + ".");
+    saveFile("\ufeff" + Csv.serialize(rows), "text/csv;charset=utf-8", CSV_NAME, "Saved " + CSV_NAME + ".", "copy-status");
   });
 
   byId("print").addEventListener("click", function () {

@@ -7,7 +7,7 @@ const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
-const scripts = ["guard.js", "csv.js", "rules.js", "sample.js", "share.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
+const scripts = ["guard.js", "csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
 const html = read("index.html");
 const Rules = require("../rules.js");
 const Share = require("../share.js");
@@ -286,6 +286,46 @@ test("a shared link is read by one function that refuses anything malformed", ()
   assert.doesNotMatch(app, /location\.search|URLSearchParams|decodeURI|unescape|document\.referrer|document\.URL/);
 });
 
+test("the profile file is built from the profile alone, and read by one function that refuses anything malformed", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Profile\.toText\(/g).length, 1);
+  assert.match(app, /saveFile\(Profile\.toText\(icp\), /);
+  assert.equal(app.match(/Profile\.fromText\(/g).length, 1);
+  assert.match(app, /var read = Profile\.fromText\(text, Rules\.normalizeIcp\);\s*if \(!read\.ok\) \{\s*showError\("profile-error", read\.message\);\s*return false;/);
+  // The same checking function a shared link goes through.
+  assert.match(app, /Share\.decode\(location\.hash, Rules\.normalizeIcp\)/);
+  const code = read("profile.js").replace(/\/\/.*$/gm, "");
+  assert.doesNotMatch(code, /apiKey|rows|table|accounts/i);
+  assert.equal(code.match(/JSON\.parse\(/g).length, 1);
+  assert.match(code, /if \(text\.length > MAX_BYTES\) return refuse\(TOO_BIG\);[\s\S]*JSON\.parse\(text\)/);
+});
+
+test("a file is only read when the user picks one, in two places, and an oversized one is not read at all", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/new FileReader\(\)/g).length, 2);
+  assert.equal(app.match(/\.readAsText\(file\)/g).length, 2);
+  assert.doesNotMatch(app, /readAsDataURL|readAsArrayBuffer|readAsBinaryString|\.arrayBuffer\(|\.stream\(|webkitRelativePath|showOpenFilePicker|DataTransfer|["']drop["']/);
+  assert.match(app, /if \(file\.size > Profile\.MAX_BYTES\) \{[^}]*showError\("profile-error", Profile\.TOO_BIG\);\s*return;\s*\}\s*var reader = new FileReader\(\);/);
+  const inputs = [...html.matchAll(/<input[^>]*type="file"[^>]*>/g)].map((m) => m[0]);
+  assert.equal(inputs.length, 2);
+  inputs.forEach((input) => assert.doesNotMatch(input, /multiple|webkitdirectory|capture|\sname=/));
+});
+
+test("the backtest reads the accounts and the scores, and is given no key and no way out", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Backtest\.run\(/g).length, 1);
+  assert.match(app, /return Backtest\.run\(result, table, outcomeIndex, outcomeList\("won"\), outcomeList\("lost"\), \{ tiers: Rules\.TIERS, noScore: Rules\.NO_SCORE, circular: circular \}\);/);
+  assert.doesNotMatch(read("backtest.js"), /apiKey|\bkey\b/i);
+});
+
+test("the page says what a profile file holds and that the backtest proves nothing", () => {
+  const flat = html.replace(/\s+/g, " ");
+  assert.match(flat, /A profile file holds the profile only: its name, its description, the criteria and the settings\. It never holds your accounts or a key\./);
+  assert.match(flat, /Blanks and other values are left out and counted\. A group with fewer than 5 accounts that have an outcome is marked as too small to read\./);
+  assert.match(flat, /It makes no claim that a gap is real or that the profile caused it/);
+  assert.match(html, new RegExp("fewer than " + require("../backtest.js").MIN_GROUP + " accounts"));
+});
+
 test("typing never changes the address, so nothing typed ends up in browser history", () => {
   const app = read("app.js");
   assert.doesNotMatch(app, /pushState|location\.hash\s*=|location\.href\s*=|location\.assign|location\.replace|location\s*=/);
@@ -296,7 +336,7 @@ test("typing never changes the address, so nothing typed ends up in browser hist
 });
 
 test("only the page script, the chart and the frame guard touch the page", () => {
-  ["csv.js", "rules.js", "sample.js", "share.js", "report.js", "ai.js"].forEach((name) => {
+  ["csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "report.js", "ai.js"].forEach((name) => {
     assert.doesNotMatch(read(name), /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bhistory\b/, name);
   });
   assert.doesNotMatch(read("net.js"), /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bhistory\b/);
@@ -319,15 +359,20 @@ test("the only attributes a script sets are a fixed, harmless few", () => {
   assert.doesNotMatch(read("app.js"), /setAttribute\(\s*[^"]/);
 });
 
-test("the only link a script makes is to a file it just built, saved under one fixed name", () => {
+test("the only link a script makes is to a file it just built, saved under one of two fixed names", () => {
   const app = read("app.js");
   assert.deepEqual(app.match(/\.href = [^;]+;/g), [".href = url;"]);
   assert.match(app, /var url = URL\.createObjectURL\(blob\);/);
   assert.equal(app.match(/\.download = /g).length, 1);
   assert.match(app, /var CSV_NAME = "icp-account-scorer-results\.csv";/);
-  assert.equal(app.match(/saveFile\(/g).length, 2);
+  assert.match(app, /var PROFILE_NAME = Profile\.FILE_NAME;/);
+  assert.match(read("profile.js"), /var FILE_NAME = "icp-account-scorer-profile\.json";/);
+  // The helper, and one call for each of the two files. Both names are constants.
+  assert.equal(app.match(/saveFile\(/g).length, 3);
   assert.equal(app.match(/new Blob\(/g).length, 1);
-  assert.match(app, /saveFile\("\\ufeff" \+ Csv\.serialize\(rows\), "text\/csv;charset=utf-8", CSV_NAME/);
+  assert.match(app, /link\.download = fileName;/);
+  assert.match(app, /saveFile\("\\ufeff" \+ Csv\.serialize\(rows\), "text\/csv;charset=utf-8", CSV_NAME, /);
+  assert.match(app, /saveFile\(Profile\.toText\(icp\), "application\/json", PROFILE_NAME, /);
 });
 
 test("the page writes to the clipboard when asked and never reads it", () => {
@@ -377,12 +422,14 @@ test("the list of files in the project is pinned", () => {
     "SECURITY.md",
     "ai.js",
     "app.js",
+    "backtest.js",
     "chart.js",
     "csv.js",
     "guard.js",
     "index.html",
     "net.js",
     "package.json",
+    "profile.js",
     "report.js",
     "rules.js",
     "sample-accounts.csv",
@@ -391,9 +438,11 @@ test("the list of files in the project is pinned", () => {
     "share.js",
     "style.css",
     "test/ai.test.js",
+    "test/backtest.test.js",
     "test/csv.test.js",
     "test/net.test.js",
     "test/page.test.js",
+    "test/profile.test.js",
     "test/report.test.js",
     "test/rules.test.js",
     "test/sample.test.js",
@@ -459,12 +508,12 @@ test("the styles set no fixed width that could push a narrow screen sideways, an
 test("every control on the page has a label, and every button has words on it", () => {
   const ids = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*\sid="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(ids, [
-    "file", "paste", "name-column", "icp-name", "missing", "must-mode", "cap", "tier-a", "tier-b", "tier-c", "copy-text",
+    "file", "paste", "name-column", "outcome-column", "icp-name", "missing", "must-mode", "cap", "tier-a", "tier-b", "tier-c", "profile-file", "copy-text",
     "provider", "model", "api-key", "icp-description", "ai-select", "ai-count", "ai-preview-body",
   ]);
   ids.forEach((id) => assert.match(html, new RegExp(`<label for="${id}"`), `${id} has no label`));
   const buttons = [...html.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)];
-  assert.equal(buttons.length, 13);
+  assert.equal(buttons.length, 14);
   buttons.forEach((m) => {
     assert.ok(m[1].trim().length > 3, m[0]);
     assert.match(m[0], /type="button"/);
@@ -503,4 +552,30 @@ test("the page and the docs carry no prices and no sales pitch beyond the one fo
     assert.doesNotMatch(read(name), /hire me|book a call|pricing|per month|discount|limited time|industry standard|on average|typical(ly)? /i, name);
   }
   assert.equal(html.match(/Talk to Sean Henry/g).length, 1);
+});
+
+test("the README lists every other tool in the series, each with its page and its source, and not this one", () => {
+  const readme = read("README.md");
+  const section = readme.slice(readme.indexOf("## More free GTM tools"), readme.indexOf("## Contributing"));
+  const rows = section.split("\n").filter((line) => /^\| \[/.test(line));
+  assert.deepEqual(
+    rows.map((row) => row.match(/^\| \[[^\]]+\]\((https:\/\/seankhenry\.com\/tools\/[a-z-]+)\) \| [^|]+ \| \[Source\]\((https:\/\/github\.com\/shenrydev\/[A-Za-z-]+)\) \|$/).slice(1)),
+    [
+      ["https://seankhenry.com/tools/speed-to-lead-calculator", "https://github.com/shenrydev/speed-to-lead-calculator"],
+      ["https://seankhenry.com/tools/crm-dedupe-auditor", "https://github.com/shenrydev/crm-dedupe-auditor"],
+      ["https://seankhenry.com/tools/rev-share-payout-calculator", "https://github.com/shenrydev/rev-share-payout-calculator"],
+      ["https://seankhenry.com/tools/dedupe-cli", "https://github.com/shenrydev/Dedupe-CLI"],
+      ["https://seankhenry.com/tools/gtm-agent-skills", "https://github.com/shenrydev/gtm-agent-skills"],
+      ["https://seankhenry.com/tools/gtm-mcp-server", "https://github.com/shenrydev/GTMMCPserver"],
+      ["https://seankhenry.com/tools/revops-plugin", "https://github.com/shenrydev/RevOpspluginforClaudeCode"],
+      ["https://seankhenry.com/tools/awesome-gtm-engineering", "https://github.com/shenrydev/awesome-gtm-engineering"],
+      ["https://seankhenry.com/tools/agent-guardrail-starter", "https://github.com/shenrydev/agent-guardrail-starter"],
+      ["https://seankhenry.com/tools/gtm-systems-scorecard", "https://github.com/shenrydev/GTM-Systems-Scorecard"],
+      ["https://seankhenry.com/tools/reverse-funnel-calculator", "https://github.com/shenrydev/reverse-funnel-calculator"],
+      ["https://seankhenry.com/tools/pipeline-coverage-calculator", "https://github.com/shenrydev/pipeline-coverage-calculator"],
+    ]
+  );
+  assert.doesNotMatch(section, /icp-account-scorer/i);
+  assert.match(section, /This is one of a series of open source GTM tools\./);
+  assert.doesNotMatch(section, /one of (\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen)\b/i);
 });

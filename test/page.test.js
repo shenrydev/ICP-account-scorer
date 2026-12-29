@@ -10,13 +10,15 @@ const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
-const scripts = ["csv.js", "rules.js", "sample.js", "share.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
+const scripts = ["csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
 const html = read("index.html");
 const Rules = require("../rules.js");
 const Share = require("../share.js");
 const Sample = require("../sample.js");
 const Ai = require("../ai.js");
 const Csv = require("../csv.js");
+const Profile = require("../profile.js");
+const Backtest = require("../backtest.js");
 
 // Not a real key. It only has the shape of one.
 const KEY = "sk-test-0000000000000000-not-a-real-key";
@@ -138,6 +140,13 @@ function openPage(hash, answer) {
     Blob: function (parts) {
       this.text = parts.join("");
     },
+    // Reads a stand-in file, which is an object that holds its own text.
+    FileReader: function () {
+      this.readAsText = (file) => {
+        this.result = file.text;
+        this.onload();
+      };
+    },
     URL: {
       createObjectURL: (blob) => {
         const url = "blob:" + blobs.size;
@@ -181,6 +190,11 @@ function openPage(hash, answer) {
     },
     tick: (id, on) => {
       get(id).checked = on;
+      get(id).fire("change");
+    },
+    // Picks a stand-in file in a file field. `size` can be set apart from the text.
+    pick: (id, text, size) => {
+      get(id).files = [{ name: "picked.json", size: size === undefined ? text.length : size, text }];
       get(id).fire("change");
     },
     paste: (text) => {
@@ -245,7 +259,7 @@ test("the settings start at the example cut-offs and the default choices", () =>
 
 test("the example fills the page with the figures the scoring tests expect", () => {
   const page = withExample();
-  assert.equal(page.get("file-info").textContent, "60 accounts and 7 columns loaded from sample-accounts.csv.");
+  assert.equal(page.get("file-info").textContent, "60 accounts and 8 columns loaded from sample-accounts.csv.");
   assert.equal(page.get("headline").textContent, "9 of 60");
   assert.equal(page.get("results-note").textContent, "60 accounts scored against 7 criteria: 9 A, 9 B, 9 C, 33 Not a fit.");
   assert.deepEqual(page.get("tier-rows").children.map((row) => row.textContent), ["A80 to 100915%", "B60 to 79915%", "C40 to 59915%", "Not a fit0 to 39, or ruled out3355%"]);
@@ -394,6 +408,11 @@ test("Rules mode makes no request, whatever is pressed", () => {
   page.click("save-csv");
   page.click("copy-link");
   page.click("print");
+  page.choose("outcome-value-2", "lost");
+  page.choose("outcome-column", "1");
+  page.click("save-profile");
+  page.pick("profile-file", page.downloads[1].text);
+  page.pick("profile-file", "not a profile");
   page.click("add-criterion");
   page.click("clear");
   page.paste("a,b\n1,2\n");
@@ -551,6 +570,8 @@ test("the key is not in the link, the summary, the download or the address", () 
   page.click("copy-link");
   page.click("copy-summary");
   page.click("save-csv");
+  page.click("save-profile");
+  assert.equal(page.downloads.length, 2);
   page.copied.concat(page.downloads.map((file) => file.text + file.name)).forEach((text) => assert.ok(!text.includes("sk-test")));
   assert.ok(!page.location.href.includes("sk-test"));
   assert.deepEqual(page.replaced, []);
@@ -601,7 +622,7 @@ test("the preview states the count and the host, and shows the exact first body"
   assert.match(page.get("ai-preview-what").textContent, /these columns: company, industry, employees, country, annual revenue band, tech used, last funding year\./);
   assert.equal(page.get("ai-send").textContent, "Send 10 requests");
   const body = JSON.parse(page.get("ai-preview-body").value);
-  assert.equal(body.model, "claude-opus-5-6");
+  assert.equal(body.model, "claude-sonnet-5-6");
   assert.match(body.messages[0].content, /"1\. company": "Yarrowgate Software"/);
   assert.match(body.messages[0].content, /Criteria:\n- industry is one of: Software, Fintech \(must have, weight 3\)/);
 });
@@ -733,9 +754,10 @@ test("a hostile reply from a model lands as plain text, and is neutralized in th
   page.click("save-csv");
   const back = Csv.parse(page.downloads[0].text);
   const line = back.rows.find((cells) => cells[0] === "Yarrowgate Software");
-  assert.deepEqual(back.headers.slice(13), ["AI fit score", "AI reason", "AI opening angle"]);
-  assert.equal(line[13], "100");
-  assert.equal(line[15], "'=cmd|' /C calc'!A0");
+  assert.deepEqual(back.headers.slice(14), ["Backtest outcome", "AI fit score", "AI reason", "AI opening angle"]);
+  assert.equal(line[14], "Won");
+  assert.equal(line[15], "100");
+  assert.equal(line[17], "'=cmd|' /C calc'!A0");
   page.click("copy-summary");
   assert.doesNotMatch(page.copied[0], /<img/);
 });
@@ -840,4 +862,321 @@ test("a model id that is not plausible is refused at the preview", () => {
   page.click("ai-preview");
   assert.match(page.get("ai-error").textContent, /model id does not look right/);
   assert.equal(page.get("ai-preview-box").hidden, true);
+});
+
+// ---- The backtest ----
+
+function page_rows(body) {
+  return body.children.map((row) => row.children.map((cell) => cell.textContent));
+}
+
+test("a fresh page has no outcome column, no backtest and no value choices", () => {
+  const page = openPage();
+  assert.equal(page.get("outcome-field").hidden, true);
+  assert.equal(page.get("outcome-values").hidden, true);
+  assert.equal(page.get("backtest").hidden, true);
+  assert.equal(page.get("outcome-list").children.length, 0);
+});
+
+test("the example picks its outcome column and shows the win rate for each tier", () => {
+  const page = withExample();
+  assert.equal(page.get("outcome-field").hidden, false);
+  assert.equal(page.get("outcome-column").value, "7");
+  assert.deepEqual(page.get("outcome-column").children.map((option) => option.textContent).slice(0, 2), ["None", "company"]);
+  assert.equal(page.get("backtest").hidden, false);
+  assert.equal(
+    page.get("backtest-headline").textContent,
+    'Checked against the column "outcome". 47 of 60 accounts have an outcome: 16 won and 31 lost (34% won). Left out: 5 blank and 8 with another value.'
+  );
+  assert.equal(page.get("backtest-verdict").textContent, "Tier A won 6 of 8 (75%). That is a higher win rate than B (57%), C (29%) and Not a fit (16%).");
+  assert.deepEqual(page_rows(page.get("backtest-tier-rows")), [
+    ["A", "9", "8", "6", "2", "75%", ""],
+    ["B", "9", "7", "4", "3", "57%", ""],
+    ["C", "9", "7", "2", "5", "29%", ""],
+    ["Not a fit", "33", "25", "4", "21", "16%", ""],
+  ]);
+  assert.equal(page.get("backtest-note").textContent, Backtest.NOTE);
+  assert.equal(page.get("backtest-warning").hidden, true);
+});
+
+test("the example shows each criterion met against not met, with the small groups named", () => {
+  const page = withExample();
+  const rows = page_rows(page.get("backtest-criteria-rows"));
+  assert.equal(rows.length, 7);
+  assert.deepEqual(rows[0], ["industry is one of: Software, Fintech", "12 of 25 (48%)", "4 of 22 (18%)", "30 points higher when met", ""]);
+  assert.deepEqual(rows[4], ["last funding year is at least 2022", "4 of 14 (29%)", "11 of 30 (37%)", "8 points lower when met", "3 accounts had no value and are in neither group."]);
+  assert.deepEqual(rows[5], ["annual revenue band is not blank", "16 of 44 (36%)", "0 of 3 (0%)", "Not compared", "Too small to read: 3 accounts did not meet it, fewer than 5."]);
+  assert.equal(rows[6][0], "tech used contains any of: Spreadsheets only (disqualifier)");
+  assert.match(rows[6][4], /^Too small to read: 3 accounts met it, fewer than 5\./);
+});
+
+test("each value in the outcome column gets a labelled choice with a first guess", () => {
+  const page = withExample();
+  const list = page.get("outcome-list").children;
+  assert.deepEqual(list.map((box) => box.children[0].textContent), ['"Lost" (31 accounts)', '"Won" (16 accounts)', '"Open" (8 accounts)']);
+  list.forEach((box, index) => {
+    assert.equal(box.children[0].tagName, "label");
+    assert.equal(box.children[0].attributes.for, "outcome-value-" + index);
+    assert.equal(box.children[1].id, "outcome-value-" + index);
+    assert.deepEqual(box.children[1].children.map((option) => option.value), ["won", "lost", "skip"]);
+  });
+  assert.deepEqual([0, 1, 2].map((index) => page.get("outcome-value-" + index).value), ["lost", "won", "skip"]);
+  assert.equal(page.get("outcome-values-help").textContent, "A first guess from the words. Change any that are wrong. 5 blank cells are always left out.");
+});
+
+test("changing what a value counts as recounts at once", () => {
+  const page = withExample();
+  page.choose("outcome-value-2", "lost");
+  assert.match(page.get("backtest-headline").textContent, /55 of 60 accounts have an outcome: 16 won and 39 lost \(29% won\)\. Left out: 5 blank and 0 with another value\./);
+  page.choose("outcome-value-2", "anything else");
+  assert.match(page.get("backtest-headline").textContent, /55 of 60/);
+  page.choose("outcome-value-1", "skip");
+  assert.equal(page.get("backtest-headline").textContent, "Pick at least one value that counts as won and one that counts as lost.");
+  assert.equal(page.get("backtest-tables").hidden, true);
+  assert.equal(page.get("backtest-tier-rows").children.length, 0);
+  page.click("copy-summary");
+  assert.doesNotMatch(page.copied[0], /Backtest/);
+});
+
+test("None turns the backtest off, and the summary and the download go back to what they were", () => {
+  const page = withExample();
+  page.choose("outcome-column", "-1");
+  assert.equal(page.get("backtest").hidden, true);
+  assert.equal(page.get("outcome-values").hidden, true);
+  page.click("copy-summary");
+  page.click("save-csv");
+  assert.doesNotMatch(page.copied[0], /Backtest/);
+  assert.doesNotMatch(page.downloads[0].text, /Backtest outcome/);
+  page.choose("outcome-column", "7");
+  assert.equal(page.get("backtest").hidden, false);
+  assert.match(page.get("backtest-verdict").textContent, /^Tier A won 6 of 8/);
+});
+
+test("a column position that is not in the file turns the backtest off", () => {
+  const page = withExample();
+  for (const value of ["99", "-5", "x", "__proto__", "7.5"]) {
+    page.choose("outcome-column", value);
+    assert.equal(page.get("backtest").hidden, true, value);
+  }
+});
+
+test("the summary and the download carry the backtest when it is on", () => {
+  const page = withExample();
+  page.click("copy-summary");
+  assert.match(page.copied[0], /\*\*Backtest against the column outcome\*\*\n\n47 of 60 accounts have an outcome/);
+  assert.match(page.copied[0], /\| A \| 9 \| 8 \| 6 \| 2 \| 75% \|/);
+  page.click("save-csv");
+  const back = Csv.parse(page.downloads[0].text);
+  assert.equal(back.headers[14], "Backtest outcome");
+  assert.equal(back.headers.length, 15);
+  assert.equal(back.rows.filter((row) => row[14] === "Won").length, 16);
+  assert.equal(back.rows.filter((row) => row[14] === "Lost").length, 31);
+  assert.equal(back.rows.filter((row) => row[14] === "Left out").length, 13);
+});
+
+test("a file with no outcome column has no backtest until a column is picked", () => {
+  const page = openPage();
+  page.paste("company,industry,stage\nA,Software,Won\nB,Software,Lost\nC,Retail,Lost\n");
+  assert.equal(page.get("outcome-column").value, "-1");
+  page.click("add-criterion");
+  page.choose("c0-op", "notblank");
+  assert.equal(page.get("headline").textContent, "3 of 3");
+  assert.equal(page.get("backtest").hidden, true);
+  page.choose("outcome-column", "2");
+  assert.equal(page.get("backtest").hidden, false);
+  assert.match(page.get("backtest-headline").textContent, /3 of 3 accounts have an outcome: 1 won and 2 lost \(33% won\)/);
+  assert.equal(page.get("backtest-verdict").textContent, "Tier A has 3 accounts with an outcome. That is fewer than 5, too small to read anything into.");
+  assert.equal(page.get("backtest-tier-rows").children[0].children[6].textContent, "Too small to read: fewer than 5.");
+});
+
+test("a new criterion does not start on the outcome column", () => {
+  const page = openPage();
+  page.paste("company,outcome,industry\nA,Won,Software\nB,Lost,Retail\n");
+  assert.equal(page.get("outcome-column").value, "1");
+  page.click("add-criterion");
+  assert.equal(page.get("c0-column").value, "industry");
+});
+
+test("a criterion on the outcome column itself is called out", () => {
+  const page = withExample();
+  page.choose("c5-column", "outcome");
+  assert.equal(page.get("backtest-warning").hidden, false);
+  assert.equal(page.get("backtest-warning").textContent, Backtest.CIRCULAR);
+  page.click("copy-summary");
+  assert.ok(page.copied[0].includes(Backtest.CIRCULAR));
+});
+
+test("hostile text in an outcome column lands as plain text and never becomes a name the page looks up", () => {
+  const page = openPage();
+  const evil = '<img src=x onerror=alert(1)>';
+  page.paste('company,outcome,industry\nA,"' + evil + '",Software\nB,__proto__,Software\nC,constructor,Retail\nD,"=cmd|\' /C calc\'!A0",Retail\nE,Won,Retail\n');
+  page.click("add-criterion");
+  page.choose("c0-op", "notblank");
+  const labels = page.get("outcome-list").children.map((box) => box.children[0].textContent);
+  assert.ok(labels.includes('"' + evil + '" (1 account)'));
+  assert.ok(labels.includes('"__proto__" (1 account)'));
+  page.choose("outcome-value-0", "won");
+  page.choose("outcome-value-1", "lost");
+  page.choose("outcome-value-2", "lost");
+  assert.match(page.get("backtest-headline").textContent, /4 of 5 accounts have an outcome: 2 won and 2 lost/);
+  page.made.forEach((node) => {
+    assert.ok(!["img", "script", "iframe"].includes(node.tagName));
+    Object.keys(node.attributes).forEach((key) => assert.ok(!/onerror|<img/.test(node.attributes[key]), key));
+  });
+  assert.equal({}.polluted, undefined);
+  page.click("save-csv");
+  const back = Csv.parse(page.downloads[0].text);
+  back.rows.forEach((row) => row.forEach((cell) => assert.doesNotMatch(cell, /^[=@]/)));
+  assert.deepEqual(page.requests, []);
+});
+
+test("Clear everything takes the outcome column and the backtest away", () => {
+  const page = withExample();
+  page.click("clear");
+  assert.equal(page.get("outcome-field").hidden, true);
+  assert.equal(page.get("outcome-values").hidden, true);
+  assert.equal(page.get("outcome-list").children.length, 0);
+  assert.equal(page.get("backtest").hidden, true);
+});
+
+test("the outcome column is not ticked for sending, and the backtest never reaches a request", async () => {
+  const page = withExample(() => anthropicOk(good));
+  page.type("api-key", KEY);
+  page.type("ai-count", "2");
+  page.click("ai-preview");
+  assert.doesNotMatch(page.get("ai-preview-body").value, /outcome|Won|Lost|Backtest/);
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 2);
+  page.requests.forEach((request) => assert.doesNotMatch(request.init.body, /outcome|"Won"|"Lost"|Backtest/));
+});
+
+// ---- The profile file ----
+
+test("Save profile hands over one file with a fixed name that holds the profile and nothing else", () => {
+  const page = withExample();
+  page.type("api-key", KEY);
+  page.click("save-profile");
+  assert.equal(page.downloads.length, 1);
+  assert.equal(page.downloads[0].name, "icp-account-scorer-profile.json");
+  assert.equal(page.downloads[0].text, Profile.toText(EXAMPLE));
+  assert.doesNotMatch(page.downloads[0].text, /Yarrowgate|Marrowbrook|sk-test|Won|Lost|outcome/);
+  assert.equal(page.get("profile-file-status").textContent, "Saved icp-account-scorer-profile.json. It holds the profile only: no accounts and no key.");
+  assert.deepEqual(page.requests, []);
+  assert.deepEqual(page.replaced, []);
+});
+
+test("a typed name never reaches the file's name", () => {
+  const page = withExample();
+  page.type("icp-name", "../../evil.exe");
+  page.click("save-profile");
+  assert.equal(page.downloads[0].name, "icp-account-scorer-profile.json");
+  assert.equal(JSON.parse(page.downloads[0].text).profile.name, "../../evil.exe");
+});
+
+test("a saved profile loads into a fresh page, and then scores the accounts the same way", () => {
+  const first = withExample();
+  first.click("save-profile");
+  const page = openPage();
+  page.pick("profile-file", first.downloads[0].text);
+  assert.equal(page.get("profile-error").hidden, true);
+  assert.equal(page.get("icp-name").value, EXAMPLE.name);
+  assert.equal(page.get("icp-description").value, EXAMPLE.description);
+  assert.equal(page.get("criteria").children.length, 7);
+  assert.equal(page.get("profile-file-status").textContent, "Profile loaded from the file. Load your accounts to score them.");
+  assert.equal(page.get("results-body").hidden, true);
+  assert.equal(page.get("profile-file").value, "");
+  page.paste(Sample.TEXT);
+  assert.equal(page.get("headline").textContent, "9 of 60");
+  assert.deepEqual(page.replaced, []);
+  assert.deepEqual(page.requests, []);
+});
+
+test("a profile loaded over an open file replaces the profile and keeps the accounts and the backtest column", () => {
+  const page = withExample();
+  const other = Rules.normalizeIcp(Object.assign({}, EXAMPLE, { name: "Other", tiers: { a: 90, b: 50, c: 20 }, criteria: [EXAMPLE.criteria[1]] }));
+  page.pick("profile-file", Profile.toText(other));
+  assert.equal(page.get("icp-name").value, "Other");
+  assert.equal(page.get("tier-a").value, "90");
+  assert.equal(page.get("criteria").children.length, 1);
+  assert.match(page.get("results-note").textContent, /^60 accounts scored against 1 criterion/);
+  assert.equal(page.get("outcome-column").value, "7");
+  assert.equal(page.get("backtest").hidden, false);
+  assert.equal(page.get("profile-file-status").textContent, "Profile loaded from the file.");
+});
+
+for (const [name, text, message] of [
+  ["plain words", "hello", /not a profile saved by this tool/],
+  ["markup", "<script>alert(1)</script>", /not a profile saved by this tool/],
+  ["a CSV file", Sample.TEXT, /not a profile saved by this tool/],
+  ["a prototype name", Profile.toText(EXAMPLE).replace('"format"', '"__proto__": {"polluted": 1}, "format"'), /not a profile saved by this tool/],
+  ["an unknown check", Profile.toText(EXAMPLE).replace('"oneof"', '"evil"'), /holds a value this tool does not accept/],
+  ["accounts tucked inside", Profile.toText(EXAMPLE).replace('"name"', '"accounts": [["Acme"]], "name"'), /holds a value this tool does not accept/],
+  ["a newer version", Profile.toText(EXAMPLE).replace('"version": 1', '"version": 2'), /newer format/],
+  ["a megabyte of text", '{"format":"icp-account-scorer-profile","pad":"' + "x".repeat(1024 * 1024) + '"}', /over 512 KB/],
+]) {
+  test(`a profile file with ${name} is refused with a message and changes nothing on the page`, () => {
+    const page = withExample();
+    const before = page.everything();
+    page.pick("profile-file", text);
+    assert.equal(page.get("profile-error").hidden, false);
+    assert.match(page.get("profile-error").textContent, message);
+    assert.doesNotMatch(page.get("profile-error").textContent, /script|polluted|Acme|xxx/);
+    assert.equal(page.get("icp-name").value, EXAMPLE.name);
+    assert.equal(page.get("criteria").children.length, 7);
+    assert.equal(page.get("headline").textContent, "9 of 60");
+    assert.equal(page.everything().replace(page.get("profile-error").textContent, ""), before);
+    assert.equal({}.polluted, undefined);
+    assert.deepEqual(page.requests, []);
+    // A good file after a bad one clears the message.
+    page.pick("profile-file", Profile.toText(EXAMPLE));
+    assert.equal(page.get("profile-error").hidden, true);
+  });
+}
+
+test("a file that says it is too large is refused before it is read", () => {
+  const page = withExample();
+  let wasRead = false;
+  page.get("profile-file").files = [{ name: "big.json", size: Profile.MAX_BYTES + 1, get text() { wasRead = true; return "{}"; } }];
+  page.get("profile-file").fire("change");
+  assert.equal(wasRead, false);
+  assert.match(page.get("profile-error").textContent, /over 512 KB/);
+  assert.equal(page.get("criteria").children.length, 7);
+});
+
+test("markup in a loaded profile lands as plain text in fields, never in an attribute or a link", () => {
+  const evil = Rules.normalizeIcp(Object.assign({}, EXAMPLE, { name: "<img src=x onerror=alert(1)>", description: "<script>alert(2)</script> javascript:alert(3)" }));
+  evil.criteria[0].terms = ["<svg onload=alert(4)>"];
+  evil.criteria[1].column = '"><iframe src=//bad.example>';
+  const page = withExample();
+  page.pick("profile-file", Profile.toText(evil));
+  assert.equal(page.get("profile-error").hidden, true);
+  assert.equal(page.get("icp-name").value, "<img src=x onerror=alert(1)>");
+  page.made.forEach((node) => {
+    assert.ok(!["img", "script", "iframe", "svg"].includes(node.tagName) || node.tagName === "svg" && node.text === "");
+    Object.keys(node.attributes).forEach((key) => assert.ok(!/onerror|onload|bad\.example|javascript:/.test(node.attributes[key]), key));
+    assert.ok(node.href === undefined || !/bad\.example|javascript:/.test(String(node.href)));
+  });
+});
+
+test("an old link still opens the same profile, and a link and a file made now agree", () => {
+  // A link written before profile files and the backtest existed.
+  const OLD = "icp=WzEsIkV4YW1wbGUiLCIiLCJmYWlsIiwibm90Zml0IiwzOSxbODAsNjAsNDBdLFtbImVtcGxveWVlcyIsImJldHdlZW4iLCJzY29yZSIsMyw1MCw1MDAsW11dXV0";
+  const page = openPage("#" + OLD);
+  assert.equal(page.get("icp-name").value, "Example");
+  assert.equal(page.get("criteria").children.length, 1);
+  assert.equal(page.get("c0-min").value, "50");
+  page.click("save-profile");
+  page.click("copy-link");
+  assert.equal(page.copied[0], PAGE_URL + "#" + OLD);
+  assert.deepEqual(Profile.fromText(page.downloads[0].text, Rules.normalizeIcp).icp, Share.decode(OLD, Rules.normalizeIcp));
+});
+
+test("Clear everything clears a profile file message", () => {
+  const page = withExample();
+  page.pick("profile-file", "nope");
+  assert.equal(page.get("profile-error").hidden, false);
+  page.click("clear");
+  assert.equal(page.get("profile-error").hidden, true);
+  assert.equal(page.get("profile-error").textContent, "");
 });

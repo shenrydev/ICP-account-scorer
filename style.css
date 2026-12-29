@@ -549,6 +549,34 @@ legend {
   min-width: 14rem;
 }
 
+/* The backtest tables: words on the left, counts on the right. */
+.backtest td,
+.backtest th {
+  padding: 0.55rem 0.5rem;
+  vertical-align: top;
+}
+
+.backtest .wrap {
+  min-width: 9rem;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.backtest tbody th:not(.wrap) {
+  white-space: nowrap;
+}
+
+.backtest caption {
+  padding: 0.75rem 0 0.25rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: left;
+}
+
+.outcome-values {
+  margin-top: 0.5rem;
+}
+
 .accounts .ai-note {
   color: var(--muted);
 }
@@ -710,13 +738,16 @@ th[aria-sort="descending"] .sort::after {
   th,
   td,
   .accounts th,
-  .accounts td {
+  .accounts td,
+  .backtest th,
+  .backtest td {
     padding: 0.12rem 0.25rem;
   }
 
   .accounts .account,
   .accounts .wrap,
-  .accounts .ai-text {
+  .accounts .ai-text,
+  .backtest .wrap {
     min-width: 0;
   }
 
