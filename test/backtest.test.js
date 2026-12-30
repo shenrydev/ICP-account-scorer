@@ -348,3 +348,201 @@ test("the backtest file touches no page and sends nothing", () => {
   assert.doesNotMatch(source, /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|XMLHttpRequest|WebSocket|sendBeacon|localStorage|\beval\b/);
   assert.equal(Backtest.run.length, 6);
 });
+
+// ---- Suggested weights ----
+
+const weightsOf = (profile) => profile.criteria.map((criterion) => criterion.weight);
+const suggest = (backtest, weights, circular) => Backtest.suggestWeights(backtest, weights, { circular: circular || [] });
+
+// A file with one criterion for each letter column. `groups` is a list of
+// [cells, outcome, count]: `count` accounts with those cells and that outcome.
+function built(columns, groups, weights) {
+  const rows = [];
+  groups.forEach(([cells, outcome, count]) => {
+    for (let i = 0; i < count; i++) rows.push(["Co " + rows.length].concat(cells.split("").map((c) => (c === "y" ? "yes" : c === "n" ? "no" : ""))).concat([outcome]));
+  });
+  const small = { headers: ["company"].concat(columns).concat(["outcome"]), rows };
+  const mine = Object.assign(Rules.blankIcp(), {
+    criteria: columns.map((column, i) => ({ column, op: "oneof", role: "score", weight: weights ? weights[i] : 1, min: null, max: null, terms: ["yes"] })),
+  });
+  const scored = Rules.scoreAll(mine, small);
+  return { backtest: Backtest.run(scored, small, columns.length + 1, ["won"], ["lost"], OPTIONS), icp: mine };
+}
+
+test("the example's suggestion: each gap, the arithmetic, and the weight it leads to", () => {
+  const out = suggest(example, weightsOf(icp));
+  assert.equal(out.ok, true);
+  assert.deepEqual([out.decided, out.won, out.lost, out.top, out.scale, out.smallest, out.changes], [47, 16, 31, 29.8, 3, 8, 4]);
+  assert.deepEqual(
+    out.rows.map((row) => [row.index, row.kind, row.current, row.gap, row.suggested, row.changed, row.math]),
+    [
+      [0, "compared", 3, 29.8, 3, false, "48% - 18.2% = 29.8. 29.8 / 29.8 x 3 = 3"],
+      [1, "compared", 3, 27.5, 2.8, true, "40% - 12.5% = 27.5. 27.5 / 29.8 x 3 = 2.8"],
+      [2, "compared", 2, 24.1, 2.4, true, "42.9% - 18.8% = 24.1. 24.1 / 29.8 x 3 = 2.4"],
+      [3, "compared", 2, 26.2, 2.6, true, "46.2% - 20% = 26.2. 26.2 / 29.8 x 3 = 2.6"],
+      [4, "compared", 1, -8.1, 0, true, "28.6% - 36.7% = -8.1. Not above 0, so 0"],
+      [5, "kept", 1, null, 1, false, ""],
+    ]
+  );
+  assert.equal(out.rows[5].note, "Kept. Too small to read: 3 accounts did not meet it, fewer than 5.");
+  // The disqualifier has no weight and is not listed.
+  assert.ok(out.rows.every((row) => row.role !== "disqualify"));
+  assert.equal(out.rule, Backtest.SUGGEST_RULE);
+});
+
+test("the arithmetic on show is the arithmetic done: each line works out to the weight beside it", () => {
+  const out = suggest(example, weightsOf(icp));
+  out.rows.filter((row) => row.kind === "compared").forEach((row) => {
+    const gap = row.math.match(/^([\d.]+)% - ([\d.]+)% = (-?[\d.]+)\./);
+    assert.equal(Number(gap[3]), row.gap);
+    // The two rates are shown to one decimal, so their difference is within a rounding of the gap.
+    assert.ok(Math.abs(Number(gap[1]) - Number(gap[2]) - row.gap) <= 0.11, row.math);
+    const scale = row.math.match(/\. (-?[\d.]+) \/ ([\d.]+) x ([\d.]+) = ([\d.]+)$/);
+    if (row.gap <= 0) return assert.equal(row.suggested, 0);
+    assert.equal(Math.round((Number(scale[1]) / Number(scale[2])) * Number(scale[3]) * 10) / 10, row.suggested);
+    assert.equal(Number(scale[4]), row.suggested);
+  });
+});
+
+test("the warning states the counts, says fitting to the same accounts flatters the result, and names the smallest group", () => {
+  const out = suggest(example, weightsOf(icp));
+  assert.equal(
+    out.warning,
+    "Read this first. These weights come from the same 47 accounts the backtest counts (16 won and 31 lost). Fitting weights to accounts and then testing on those same accounts flatters the result: " +
+      "the backtest will look better with them, whether or not they hold up on accounts that were not used. The smallest group compared has 8 accounts, where one account moves its win rate by about 13 points. " +
+      "Small groups like that can turn a gap around. Nothing changes unless you press the button."
+  );
+  assert.doesNotMatch(out.warning + out.rule, /significant|proven|proves|predict|guarantee|optimal|best weights/i);
+});
+
+test("a suggestion is refused under 30 accounts with an outcome, or under 5 won or 5 lost, with the counts stated", () => {
+  assert.deepEqual([Backtest.SUGGEST_MIN, Backtest.SUGGEST_MIN_SIDE], [30, 5]);
+  // 29 with an outcome.
+  let out = suggest(built(["a"], [["y", "Won", 10], ["n", "Lost", 19]]).backtest, [1]);
+  assert.deepEqual(out, {
+    ok: false,
+    message: "No weights are suggested from this file. A suggestion needs at least 30 accounts with an outcome, with at least 5 won and 5 lost. This file has 29 with an outcome: 10 won and 19 lost.",
+  });
+  // 30 with an outcome is enough.
+  assert.equal(suggest(built(["a"], [["y", "Won", 10], ["n", "Lost", 20]]).backtest, [1]).ok, true);
+  // Plenty of accounts, but only 4 won, then only 4 lost.
+  out = suggest(built(["a"], [["y", "Won", 4], ["y", "Lost", 20], ["n", "Lost", 20]]).backtest, [1]);
+  assert.match(out.message, /This file has 44 with an outcome: 4 won and 40 lost\.$/);
+  out = suggest(built(["a"], [["y", "Won", 20], ["n", "Won", 20], ["n", "Lost", 4]]).backtest, [1]);
+  assert.match(out.message, /This file has 44 with an outcome: 40 won and 4 lost\.$/);
+  // Accounts with no outcome do not count toward the minimum.
+  out = suggest(built(["a"], [["y", "Won", 10], ["n", "Lost", 10], ["y", "Open", 50], ["n", "", 50]]).backtest, [1]);
+  assert.match(out.message, /This file has 20 with an outcome: 10 won and 10 lost\.$/);
+});
+
+test("nothing is suggested without a backtest, without weights, or when nothing can be compared", () => {
+  assert.deepEqual(suggest(null, [1]), { ok: false, message: "Run a backtest first." });
+  assert.deepEqual(suggest(run([], ["lost"]), weightsOf(icp)), { ok: false, message: "Run a backtest first." });
+  assert.deepEqual(suggest(example, "3,3,2"), { ok: false, message: "Run a backtest first." });
+  // Every account met the one criterion, so the other side is empty.
+  const oneSided = suggest(built(["a"], [["y", "Won", 20], ["y", "Lost", 20]]).backtest, [1]);
+  assert.equal(oneSided.ok, false);
+  assert.match(oneSided.message, /^No weights are suggested\. No criterion has at least 5 accounts with an outcome on both sides, met and not met\. This file has 40 with an outcome: 20 won and 20 lost\.$/);
+  // The criterion goes with losing, so there is no gap above 0 to scale by.
+  const backwards = suggest(built(["a"], [["y", "Lost", 20], ["n", "Won", 20]]).backtest, [1]);
+  assert.equal(backwards.ok, false);
+  assert.match(backwards.message, /^No weights are suggested\. No criterion that can be compared had a higher win rate when met than when not met\./);
+  // The same when the gap is exactly 0.
+  assert.equal(suggest(built(["a"], [["y", "Won", 10], ["y", "Lost", 10], ["n", "Won", 10], ["n", "Lost", 10]]).backtest, [1]).ok, false);
+});
+
+test("the largest gap takes the largest weight in use, and the others follow in proportion", () => {
+  // a: 100% met against 0% not met. b: 75% against 25%. c: no gap. d: backwards.
+  const { backtest } = built(["a", "b", "c", "d"], [
+    ["yyyn", "Won", 8], ["yynn", "Won", 7], ["ynyn", "Won", 2], ["ynnn", "Won", 3],
+    ["nyyy", "Lost", 2], ["nyny", "Lost", 3], ["nnyy", "Lost", 8], ["nnny", "Lost", 7],
+  ]);
+  const out = suggest(backtest, [2, 8, 4, 6]);
+  assert.equal(out.ok, true);
+  assert.deepEqual([out.top, out.scale], [100, 8]);
+  assert.deepEqual(out.rows.map((row) => [row.gap, row.suggested, row.changed]), [[100, 8, true], [50, 4, true], [0, 0, true], [-100, 0, true]]);
+  assert.equal(out.changes, 4);
+  // Suggesting again from the suggested weights changes nothing more.
+  const again = suggest(backtest, out.rows.map((row) => row.suggested));
+  assert.equal(again.changes, 0);
+  assert.deepEqual(again.rows.map((row) => row.suggested), [8, 4, 0, 0]);
+});
+
+test("when every weight in use is 0 the scale is 1, and a weight never leaves the range 0 to 100", () => {
+  const { backtest } = built(["a", "b"], [["yy", "Won", 15], ["yn", "Won", 5], ["ny", "Lost", 5], ["nn", "Lost", 15]]);
+  assert.deepEqual(suggest(backtest, [0, 0]).rows.map((row) => row.suggested), [1, 0.5]);
+  assert.deepEqual(suggest(backtest, [100, 100]).rows.map((row) => row.suggested), [100, 50]);
+  for (const weights of [[0.1, 100], [33.3, 7], [100, 0], [1, 1]]) {
+    suggest(backtest, weights).rows.forEach((row) => {
+      assert.ok(row.suggested >= 0 && row.suggested <= 100, String(row.suggested));
+      assert.equal(Math.round(row.suggested * 10) / 10, row.suggested);
+      assert.notEqual(Rules.normalizeCriterion({ column: "a", op: "notblank", role: "score", weight: row.suggested, min: null, max: null, terms: [] }), null);
+    });
+  }
+});
+
+test("a criterion with a small group keeps its weight and does not set the scale", () => {
+  // b is met by 4 accounts only. Its weight of 50 must not become the scale.
+  const { backtest } = built(["a", "b"], [["yn", "Won", 15], ["yy", "Won", 4], ["nn", "Lost", 20]]);
+  const out = suggest(backtest, [2, 50]);
+  assert.equal(out.scale, 2);
+  assert.deepEqual(out.rows.map((row) => [row.kind, row.suggested, row.changed]), [["compared", 2, false], ["kept", 50, false]]);
+  assert.equal(out.rows[1].note, "Kept. Too small to read: 4 accounts met it, fewer than 5.");
+  assert.equal(out.changes, 0);
+});
+
+test("a criterion that checks the outcome column keeps its weight and is not compared", () => {
+  const out = suggest(example, weightsOf(icp), [0]);
+  assert.deepEqual([out.rows[0].kind, out.rows[0].suggested, out.rows[0].note], ["kept", 3, "Kept. It checks the outcome column itself, so its gap says nothing."]);
+  // The next largest gap now leads.
+  assert.equal(out.top, 27.5);
+  assert.equal(out.rows[1].suggested, 3);
+});
+
+test("a must-have is weighed like any scored criterion, and a disqualifier is left out", () => {
+  const out = suggest(example, weightsOf(icp));
+  assert.deepEqual(out.rows.map((row) => row.role), ["must", "score", "score", "score", "score", "score"]);
+  assert.equal(example.criteria.length, 7);
+});
+
+test("weights that are not plain numbers in range are not read, and nothing odd comes back", () => {
+  for (const weights of [[], [NaN, Infinity, -1, "3", null, undefined, {}], [{ valueOf: () => 5 }, [1], true]]) {
+    const out = suggest(example, weights);
+    assert.equal(out.ok, false, JSON.stringify(weights));
+    assert.equal(typeof out.message, "string");
+  }
+  // Only the criteria whose weight is a real number take part.
+  const some = suggest(example, [3, "3", 2, NaN, 1, 1, 9]);
+  assert.deepEqual(some.rows.map((row) => row.index), [0, 2, 4, 5]);
+  some.rows.forEach((row) => assert.equal(typeof row.suggested, "number"));
+});
+
+test("the suggestion does not change the backtest or the weights it was given", () => {
+  const before = JSON.stringify(example);
+  const weights = weightsOf(icp);
+  suggest(example, weights);
+  assert.equal(JSON.stringify(example), before);
+  assert.deepEqual(weights, [3, 3, 2, 2, 1, 1, 0]);
+});
+
+// What the example's backtest shows once the suggested weights are in use.
+// Before: A 6 of 8, B 4 of 7, C 2 of 7, Not a fit 4 of 25.
+const AFTER_TIERS = [["A", 9, 7, 9, 78], ["B", 7, 3, 5, 60], ["C", 10, 2, 8, 25], ["Not a fit", 34, 4, 25, 16]];
+
+test("accepting the example's suggestion and running the backtest again gives these tiers", () => {
+  const out = suggest(example, weightsOf(icp));
+  const fitted = Rules.normalizeIcp(Sample.ICP);
+  out.rows.forEach((row) => (fitted.criteria[row.index].weight = row.suggested));
+  const rescored = Rules.scoreAll(fitted, table);
+  const after = Backtest.run(rescored, table, 7, ["won"], ["lost"], OPTIONS);
+  assert.deepEqual(after.tiers.map((entry) => [entry.tier, entry.accounts, entry.won, entry.decided, entry.rate]), AFTER_TIERS);
+  // The same accounts and the same outcomes: only the tiers moved.
+  assert.deepEqual([after.decided, after.won, after.lost], [47, 16, 31]);
+  assert.equal(suggest(after, weightsOf(fitted)).changes, 0);
+});
+
+test("the suggestion is worked out in the backtest file, with no page, no request and no model", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "backtest.js"), "utf8");
+  assert.doesNotMatch(source, /\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|\bdocument\b|\bwindow\b|Math\.random|Date\b/);
+  assert.equal(Backtest.suggestWeights.length, 3);
+});

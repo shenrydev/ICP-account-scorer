@@ -267,8 +267,133 @@
     return out;
   }
 
+  // ---- Suggested weights ------------------------------------------------
+  //
+  // A proposal for the weights, worked out from the counts above by one
+  // plain rule. Nothing here is fitted by a model and nothing is sent:
+  //
+  //   gap       = win rate when met minus win rate when not met, in points,
+  //               rounded to one decimal
+  //   scale     = the largest weight in use now among the criteria compared
+  //   suggested = gap / the largest gap x scale, rounded to one decimal
+  //
+  // A gap that is not above 0 gets weight 0. A criterion with a group under
+  // MIN_GROUP on either side, or one that checks the outcome column itself,
+  // keeps the weight it has. A disqualifier has no weight and is not listed.
+  //
+  // It is refused under SUGGEST_MIN accounts with an outcome, or under
+  // SUGGEST_MIN_SIDE won or lost. Both are plain floors, not tests.
+  var SUGGEST_MIN = 30;
+  var SUGGEST_MIN_SIDE = 5;
+  var SUGGEST_RULE =
+    "The rule: for each scored criterion, the gap is its win rate when met minus its win rate when not met, in points, rounded to one decimal. " +
+    "The largest gap gets the largest weight you use now, and every other weight is its gap divided by the largest gap, times that weight, rounded to one decimal. " +
+    "A gap that is not above 0 gets weight 0. A criterion with fewer than " + MIN_GROUP + " accounts on either side keeps its weight. Disqualifiers have no weight.";
+
+  function oneDecimal(number) {
+    return Math.round(number * 10) / 10;
+  }
+
+  // A win rate with one decimal, such as "48%" or "18.2%".
+  function rateText(target) {
+    return oneDecimal((100 * target.won) / target.decided) + "%";
+  }
+
+  // `backtest` is what run returns. `weights` holds the weight in use now
+  // for each criterion of the profile, by position. `options.circular` lists
+  // the positions of criteria that check the outcome column itself.
+  // Returns { ok: false, message } when there is nothing to suggest.
+  function suggestWeights(backtest, weights, options) {
+    if (!backtest || backtest.ok !== true || !Array.isArray(weights)) return { ok: false, message: "Run a backtest first." };
+    var counts = backtest.decided + " with an outcome: " + backtest.won + " won and " + backtest.lost + " lost";
+    if (backtest.decided < SUGGEST_MIN || backtest.won < SUGGEST_MIN_SIDE || backtest.lost < SUGGEST_MIN_SIDE) {
+      return {
+        ok: false,
+        message:
+          "No weights are suggested from this file. A suggestion needs at least " + SUGGEST_MIN + " accounts with an outcome, with at least " + SUGGEST_MIN_SIDE +
+          " won and " + SUGGEST_MIN_SIDE + " lost. This file has " + counts + ".",
+      };
+    }
+    var circular = options && Array.isArray(options.circular) ? options.circular : [];
+    var rows = [];
+    backtest.criteria.forEach(function (row) {
+      if (row.role === "disqualify") return;
+      var current = weights[row.index];
+      if (typeof current !== "number" || !isFinite(current) || current < 0) return;
+      var entry = { index: row.index, label: row.label, role: row.role, current: current, suggested: current, changed: false, kind: "kept", gap: null, metText: row.metText, notMetText: row.notMetText, math: "", note: "" };
+      if (circular.indexOf(row.index) !== -1) entry.note = "Kept. It checks the outcome column itself, so its gap says nothing.";
+      else if (row.met.small || row.notMet.small) {
+        entry.note =
+          "Kept. Too small to read: " +
+          (row.met.small ? plural(row.met.decided, "account", "accounts") + " met it" : plural(row.notMet.decided, "account", "accounts") + " did not meet it") +
+          ", fewer than " + MIN_GROUP + ".";
+      } else {
+        entry.kind = "compared";
+        entry.gap = oneDecimal((100 * row.met.won) / row.met.decided - (100 * row.notMet.won) / row.notMet.decided);
+        entry.math = rateText(row.met) + " - " + rateText(row.notMet) + " = " + entry.gap;
+      }
+      rows.push(entry);
+    });
+    var compared = rows.filter(function (entry) {
+      return entry.kind === "compared";
+    });
+    var top = 0;
+    var scale = 0;
+    var smallest = null;
+    compared.forEach(function (entry) {
+      if (entry.gap > top) top = entry.gap;
+      if (entry.current > scale) scale = entry.current;
+    });
+    backtest.criteria.forEach(function (row) {
+      if (!compared.some(function (entry) { return entry.index === row.index; })) return;
+      var least = Math.min(row.met.decided, row.notMet.decided);
+      if (smallest === null || least < smallest) smallest = least;
+    });
+    if (compared.length === 0)
+      return { ok: false, message: "No weights are suggested. No criterion has at least " + MIN_GROUP + " accounts with an outcome on both sides, met and not met. This file has " + counts + "." };
+    if (top <= 0)
+      return { ok: false, message: "No weights are suggested. No criterion that can be compared had a higher win rate when met than when not met. This file has " + counts + "." };
+    if (scale <= 0) scale = 1;
+    var changes = 0;
+    // How far one account moves the win rate of the smallest group, in points.
+    var swing = Math.round(100 / smallest);
+    compared.forEach(function (entry) {
+      if (entry.gap <= 0) {
+        entry.suggested = 0;
+        entry.math += ". Not above 0, so 0";
+      } else {
+        entry.suggested = oneDecimal((entry.gap / top) * scale);
+        entry.math += ". " + entry.gap + " / " + top + " x " + scale + " = " + entry.suggested;
+      }
+      entry.changed = entry.suggested !== entry.current;
+      if (entry.changed) changes++;
+    });
+    return {
+      ok: true,
+      decided: backtest.decided,
+      won: backtest.won,
+      lost: backtest.lost,
+      top: top,
+      scale: scale,
+      smallest: smallest,
+      rows: rows,
+      changes: changes,
+      rule: SUGGEST_RULE,
+      warning:
+        "Read this first. These weights come from the same " + backtest.decided + " accounts the backtest counts (" + backtest.won + " won and " + backtest.lost +
+        " lost). Fitting weights to accounts and then testing on those same accounts flatters the result: the backtest will look better with them, whether or not they hold up on accounts that were not used. " +
+        "The smallest group compared has " + plural(smallest, "account", "accounts") +
+        (swing >= 1 ? ", where one account moves its win rate by about " + swing + " " + (swing === 1 ? "point" : "points") : "") +
+        ". Small groups like that can turn a gap around. Nothing changes unless you press the button.",
+    };
+  }
+
   var api = {
     MIN_GROUP: MIN_GROUP,
+    SUGGEST_MIN: SUGGEST_MIN,
+    SUGGEST_MIN_SIDE: SUGGEST_MIN_SIDE,
+    SUGGEST_RULE: SUGGEST_RULE,
+    suggestWeights: suggestWeights,
     MAX_VALUES: MAX_VALUES,
     SIDES: SIDES,
     SIDE_LABELS: SIDE_LABELS,
