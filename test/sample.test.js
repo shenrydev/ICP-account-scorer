@@ -99,3 +99,34 @@ test("the sample file says its companies are invented and its numbers are not ad
   assert.match(source, /Every company here is invented/);
   assert.match(source, /not as advice/);
 });
+
+// ---- The README's figures for the missing data report and the suggested weights ----
+
+test("the README's missing data table and suggested weights are what a real run of the example gives", () => {
+  const Backtest = require("../backtest.js");
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  const report = Rules.missingReport(result);
+  assert.ok(readme.includes(`${report.affected} of ${report.total} accounts have at least one criterion that could not be checked, ${report.checks} checks in all.`));
+  report.criteria.forEach((row) => {
+    const line = `| ${row.label}${row.role === "disqualify" ? " (disqualifier)" : ""} | ${row.missing} of ${row.total} | ${row.nocolumn} | ${row.blank} | ${row.unreadable} |`;
+    assert.ok(readme.includes(line), line);
+  });
+  const options = { tiers: Rules.TIERS, noScore: Rules.NO_SCORE };
+  const backtest = Backtest.run(result, table, 7, ["won"], ["lost"], options);
+  const out = Backtest.suggestWeights(backtest, icp.criteria.map((criterion) => criterion.weight), { circular: [] });
+  assert.ok(readme.includes(`from its ${out.decided} accounts with an outcome (${out.won} won and ${out.lost} lost). The largest gap is ${out.top} points and the largest weight in use is ${out.scale}:`));
+  out.rows.filter((row) => row.kind === "compared").forEach((row) => {
+    const line = `| ${row.label} | ${row.current} | ${row.suggested} | ${row.math} |`;
+    assert.ok(readme.includes(line), line);
+  });
+  assert.ok(readme.includes("| annual revenue band is not blank | 1 | 1 (kept) | 3 accounts did not meet it, fewer than 5 |"));
+  // What pressing the button leads to.
+  const fitted = Rules.normalizeIcp(Sample.ICP);
+  out.rows.forEach((row) => (fitted.criteria[row.index].weight = row.suggested));
+  const rescored = Rules.scoreAll(fitted, table);
+  const after = Backtest.run(rescored, table, 7, ["won"], ["lost"], options);
+  const c = rescored.counts;
+  assert.ok(readme.includes(`the tiers become ${c.A} A, ${c.B} B, ${c.C} C and ${c["Not a fit"]} Not a fit, and tier A goes from ${backtest.tiers[0].won} won of ${backtest.tiers[0].decided} (${backtest.tiers[0].rate}%) to ${after.tiers[0].won} won of ${after.tiers[0].decided} (${after.tiers[0].rate}%)`));
+  assert.ok(readme.includes(`fitted to these same ${out.decided} accounts, and the smallest group compared has ${out.smallest} accounts, where one account moves the win rate by about ${Math.round(100 / out.smallest)} points`));
+  assert.ok(readme.includes(`under ${Backtest.SUGGEST_MIN} accounts with an outcome, or under ${Backtest.SUGGEST_MIN_SIDE} won or ${Backtest.SUGGEST_MIN_SIDE} lost`));
+});

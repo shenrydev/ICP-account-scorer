@@ -12,7 +12,7 @@ No signup, no tracking, nothing stored.
 
 ## Screenshot
 
-[![The built-in example: 60 made-up accounts scored against a profile of seven criteria, 9 of 60 in tier A, a bar chart and a table of the four tiers, the data coverage table, and the backtest with the win rate for each tier and each criterion](screenshot.png)](https://shenrydev.github.io/ICP-account-scorer/)
+[![The built-in example: 60 made-up accounts scored against a profile of seven criteria, 9 of 60 in tier A, a bar chart and a table of the four tiers, the data coverage table, the missing data table with the count for each criterion by reason, the backtest with the win rate for each tier and each criterion, and the suggested weights beside the weights in use with the arithmetic for each](screenshot.png)](https://shenrydev.github.io/ICP-account-scorer/)
 
 The built-in example, 60 made-up companies, at 1280 pixels wide.
 
@@ -26,13 +26,15 @@ The built-in example, 60 made-up companies, at 1280 pixels wide.
 - **Tiers:** A, B, C and Not a fit, with cut-offs you can edit.
 - **Column guessing:** a new criterion starts on a column you have not used, with a check that suits what the column holds.
 - **Missing data, stated:** each account lists its missing fields, and a coverage table counts them for each column. You choose whether a missing value counts as not met or is left out of that account's math.
+- **Missing data report:** for each criterion, how many accounts could not be checked on it and why: the file has no column for it, the cell is blank, or the cell holds text where a number is needed. For each account, "Why" names the criteria that could not be checked and the reason. The report is in the Markdown summary, and the scored CSV has a "Criteria not checked" column.
 - **The reasons, for every account:** press "Why" under an account for each criterion, the value it saw and whether it was met.
 - **A sortable table, tier counts and a chart:** the chart has the same numbers in a table under it.
 - **Backtest, optional:** if your file has a column that says which accounts you won and lost, pick it and choose which values count as won and which as lost. The page shows the win rate and the count for each tier, says whether tier A won more often than B, C and Not a fit, and for each criterion sets the win rate when it was met against when it was not. Blanks and other values are left out and counted. A group with fewer than 5 accounts that have an outcome is marked as too small to read.
+- **Suggested weights from the backtest, optional:** after a backtest, the page proposes a weight for each scored criterion from your own outcomes, by one stated rule, beside the weights in use and with the arithmetic for each. Nothing changes unless you press "Use the suggested weights". It is plain arithmetic in the page: no model and no request. It is refused under 30 accounts with an outcome, or under 5 won or 5 lost, and it comes with a warning that weights fitted to the same accounts they are tested on flatter the result.
 - **AI reasons, optional:** for the accounts you select, a model returns a fit score, a two sentence reason and one opening angle. The AI score sits next to the rules score and never replaces it.
-- **Download scored CSV:** your original columns plus the score, the tier and the reasons. With a backtest on, one more column says whether each account counted as won, lost or left out.
-- **Copy summary as Markdown, and print.** Both include the backtest when it is on.
-- **Copy link to this ICP:** a link that opens the page with the same profile. It holds the profile only: no account data and no key.
+- **Download scored CSV:** your original columns plus the score, the tier, the reasons and the criteria that could not be checked. With a backtest on, one more column says whether each account counted as won, lost or left out. If your file already has a column with one of the added names, the added one is numbered, so no two columns share a name.
+- **Copy summary as Markdown, and print.** Both include the missing data report, and the backtest when it is on.
+- **Copy link to this ICP:** a link that opens the page with the same profile. It holds the profile only: no account data and no key. A profile too long for a link is refused with a message that points to the profile file, so a link that would open as nothing is never copied.
 - **Save and load a profile as a file:** "Save profile as a file" downloads the profile as a small JSON file, and "Load a profile file" reads one back. The file holds the profile only: never accounts, never a key. A file that is not exactly the shape this tool writes is refused whole, with a message.
 - **Load an example and Clear everything.**
 - **Keyboard and screen reader friendly:** every control has a label, and the page works at 360 pixels wide.
@@ -44,7 +46,7 @@ Open the [live demo](https://shenrydev.github.io/ICP-account-scorer/), or downlo
 1. Load your accounts, or press "Load an example".
 2. Add a criterion for each thing that makes an account a good fit, and give it a weight.
 3. Read the results. Change a criterion and every score updates as you type.
-4. Optional: if the file says which accounts you won and lost, pick that column under the account name column to backtest the tiers.
+4. Optional: if the file says which accounts you won and lost, pick that column under the account name column to backtest the tiers. Under the backtest, read the suggested weights and the warning, and press "Use the suggested weights" only if you want them.
 5. Optional: save the profile as a file, so you can load it next time or hand it to a colleague.
 6. Optional: open "AI reasons", choose a provider, paste a key, preview the first request and send.
 
@@ -71,6 +73,28 @@ A score is only your own rules applied to your own list. If the list also says w
 - **By criterion:** the win rate of the accounts that met it against the accounts that did not, and the gap in points. An account with no value for a criterion is in neither group, and is counted.
 - **Small groups:** a group with fewer than 5 accounts that have an outcome is marked as too small to read, with its count, and is not compared. Five is a plain floor, not a test of anything. A larger group can still move a lot with one or two accounts.
 - It counts what happened in one file. It does not say a gap is real, and it does not say the profile caused it. If a criterion checks the outcome column itself, the page says that its line means nothing.
+
+## Suggested weights
+
+The backtest shows, for each criterion, the win rate when it was met against when it was not. The suggestion turns those gaps into weights by one rule, and shows every step:
+
+- **Gap** = win rate when met minus win rate when not met, in points, rounded to one decimal.
+- The largest gap gets the largest weight you use now. Every other weight is its gap divided by the largest gap, times that weight, rounded to one decimal.
+- A gap that is not above 0 gets weight 0.
+- A criterion with fewer than 5 accounts on either side keeps the weight it has. So does a criterion that checks the outcome column itself. A disqualifier has no weight and is not listed.
+- It is refused under 30 accounts with an outcome, or under 5 won or 5 lost, and the page states the counts. Both numbers are plain floors, not a test of anything.
+- It is a proposal. The current weight and the suggested weight sit side by side, and the profile changes only when you press "Use the suggested weights". After that the weights are ordinary weights: edit them, share them in a link, save them in a profile file.
+- **Read the warning.** The weights are fitted to the same accounts the backtest counts, so the backtest will look better with them whether or not they hold up on other accounts. Check them on accounts that were not used. The page also names the smallest group compared and how far one account moves its win rate.
+- No model is involved and nothing is sent. It is arithmetic on counts already on the page.
+
+## Missing data report
+
+A score is only as good as the cells behind it. The report says where the gaps are.
+
+- **By criterion:** how many accounts could not be checked on it, split three ways. "Column not mapped" means the file has no column for the criterion. "Blank cell" means the cell is empty. "Unreadable value" means the cell holds text where a number is needed.
+- **By account:** "Why" under an account names each criterion that could not be checked and the reason. The scored CSV has the same in a "Criteria not checked" column, and the Markdown summary lists the first 25 such accounts, best first.
+- An "is not blank" check on a blank cell is checked and not met. It is not missing data.
+- It only counts what the scoring already found, so the report and the scores cannot disagree.
 
 ## The example
 
@@ -116,6 +140,31 @@ The example's outcome column holds "Won" for 16 accounts, "Lost" for 31, "Open" 
 | annual revenue band is not blank | 16 of 44 (36%) | 0 of 3 (0%) | Not compared: 3 accounts is too small to read |
 | tech used contains any of: Spreadsheets only (disqualifier) | 1 of 3 (33%) | 15 of 43 (35%) | Not compared: 3 accounts is too small to read |
 
+The missing data report for the example: 15 of 60 accounts have at least one criterion that could not be checked, 21 checks in all.
+
+| Criterion | Could not be checked | Column not mapped | Blank cell | Unreadable value |
+|---|---|---|---|---|
+| industry is one of: Software, Fintech | 0 of 60 | 0 | 0 | 0 |
+| employees is between 50 and 500 | 7 of 60 | 0 | 6 | 1 |
+| country is one of: United States, Canada, United Kingdom | 3 of 60 | 0 | 3 | 0 |
+| tech used contains any of: Salesforce, HubSpot | 3 of 60 | 0 | 3 | 0 |
+| last funding year is at least 2022 | 5 of 60 | 0 | 5 | 0 |
+| annual revenue band is not blank | 0 of 60 | 0 | 0 | 0 |
+| tech used contains any of: Spreadsheets only (disqualifier) | 3 of 60 | 0 | 3 | 0 |
+
+The suggested weights for the example, from its 47 accounts with an outcome (16 won and 31 lost). The largest gap is 29.8 points and the largest weight in use is 3:
+
+| Criterion | Weight now | Suggested | The arithmetic |
+|---|---|---|---|
+| industry is one of: Software, Fintech | 3 | 3 | 48% - 18.2% = 29.8. 29.8 / 29.8 x 3 = 3 |
+| employees is between 50 and 500 | 3 | 2.8 | 40% - 12.5% = 27.5. 27.5 / 29.8 x 3 = 2.8 |
+| country is one of: United States, Canada, United Kingdom | 2 | 2.4 | 42.9% - 18.8% = 24.1. 24.1 / 29.8 x 3 = 2.4 |
+| tech used contains any of: Salesforce, HubSpot | 2 | 2.6 | 46.2% - 20% = 26.2. 26.2 / 29.8 x 3 = 2.6 |
+| last funding year is at least 2022 | 1 | 0 | 28.6% - 36.7% = -8.1. Not above 0, so 0 |
+| annual revenue band is not blank | 1 | 1 (kept) | 3 accounts did not meet it, fewer than 5 |
+
+Press "Use the suggested weights" and the tiers become 9 A, 7 B, 10 C and 34 Not a fit, and tier A goes from 6 won of 8 (75%) to 7 won of 9 (78%). That is the flattery the warning is about: the weights were fitted to these same 47 accounts, and the smallest group compared has 8 accounts, where one account moves the win rate by about 13 points.
+
 Every company in the example is invented, and so is every outcome. The outcomes were written to give the backtest something to show, including one criterion with a lower win rate when met and two groups too small to read. They are not evidence that this profile, or any profile, works.
 
 ## AI reasons
@@ -151,6 +200,8 @@ Details and how to check it yourself are in [SECURITY.md](SECURITY.md).
 - The score only knows what is in your file. A wrong or stale cell gives a wrong score.
 - It is not a prediction. The score is the share of your own criteria an account met, and it is only as good as the criteria and the data.
 - The backtest counts what happened in one file. It makes no claim that a gap is real or that the profile caused it. Accounts you already chose to work may have been won for reasons the file does not hold.
+- Suggested weights are fitted to the same accounts the backtest counts, which flatters the backtest. They are a starting point to check against accounts that were not used, not a finding.
+- A profile with many long values can be too long for a link. The page says so and copies nothing. Save the profile as a file instead.
 - The backtest lists the 20 most common values of the outcome column. An account with a rarer value is left out and counted.
 - A profile file over 512 KB is refused. The largest profile this tool can save is smaller than that.
 - The weights and cut-offs are yours. The defaults are examples, not a standard, and there is no data about other companies in the tool.
@@ -174,19 +225,19 @@ Needs Node 20 or newer. No install step.
 node --test
 ```
 
-There are 719 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
+There are 780 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
 
 ## Files
 
 | File | What it is |
 |---|---|
 | `index.html` | The page |
-| `rules.js` | The criteria, the score, the tiers and the data coverage. No DOM |
+| `rules.js` | The criteria, the score, the tiers, the data coverage and the missing data report. No DOM |
 | `csv.js` | Reads and writes CSV text, with size caps, and makes formula cells safe |
 | `sample.js`, `sample-accounts.csv` | The 60 made-up companies, their invented outcomes and the example profile |
 | `share.js` | Packs the profile into a link and reads it back, refusing anything malformed |
 | `profile.js` | Writes the profile as the text of a JSON file and reads one back, refusing anything malformed |
-| `backtest.js` | Counts the win rate for each tier and each criterion against an outcome column. No DOM |
+| `backtest.js` | Counts the win rate for each tier and each criterion against an outcome column, and works out the suggested weights. No DOM |
 | `report.js` | Builds the Markdown summary and the rows of the scored CSV, and escapes every value |
 | `ai.js` | Builds the prompt and the request for each provider, and checks every reply. Makes no request |
 | `net.js` | The only file that makes a request. Two fixed addresses, a concurrency cap, a time limit and Stop |
@@ -194,12 +245,12 @@ There are 719 tests. They run on Linux and Windows on every push. No test calls 
 | `app.js` | Connects the page to all of the above |
 | `guard.js` | Keeps the page hidden if another site tries to embed it |
 | `style.css` | Styles, light and dark, and the print layout |
-| `test/rules.test.js` | Tests for the scoring rules |
+| `test/rules.test.js` | Tests for the scoring rules and the missing data report |
 | `test/csv.test.js` | Tests for the CSV reader and writer |
 | `test/sample.test.js` | Tests that the example gives the figures in this file |
 | `test/share.test.js` | Tests for the link, with hostile input |
 | `test/profile.test.js` | Tests for the profile file, with hostile input |
-| `test/backtest.test.js` | Tests for the backtest: the counts, what is left out and the small-group warnings |
+| `test/backtest.test.js` | Tests for the backtest: the counts, what is left out, the small-group warnings and the suggested weights |
 | `test/report.test.js` | Tests for the Markdown summary and the download's rows |
 | `test/ai.test.js` | Tests for the prompt, the request for both providers, and replies that are hostile or malformed |
 | `test/net.test.js` | Tests for the sender, with a stand-in for the browser's request function |
@@ -224,6 +275,10 @@ This is one of a series of open source GTM tools. Each one is free, has no signu
 | [GTM Systems Scorecard](https://seankhenry.com/tools/gtm-systems-scorecard) | Grades your go-to-market systems across six areas and ranks your own gaps. Runs in the browser. | [Source](https://github.com/shenrydev/GTM-Systems-Scorecard) |
 | [Reverse Funnel Calculator](https://seankhenry.com/tools/reverse-funnel-calculator) | Works back from a revenue target to the deals, meetings and leads it takes, and the date each must exist by. Runs in the browser. | [Source](https://github.com/shenrydev/reverse-funnel-calculator) |
 | [Pipeline Coverage Calculator](https://seankhenry.com/tools/pipeline-coverage-calculator) | Whether you have enough pipeline to hit the number, and how much more you need if you do not. Runs in the browser. | [Source](https://github.com/shenrydev/pipeline-coverage-calculator) |
+| [Account Research Brief](https://seankhenry.com/tools/account-research-brief) | Turns the text you paste about one account into a one-page brief in six sections, with every signal quoted from your own text. Runs in the browser. | [Source](https://github.com/shenrydev/account-research-brief) |
+| [Call Transcript to CRM Notes](https://seankhenry.com/tools/call-transcript-to-crm-notes) | Turns one sales call transcript into CRM-ready notes in seven sections, with every next step quoted as it was said. Runs in the browser. | [Source](https://github.com/shenrydev/call-transcript-to-crm-notes) |
+| [Sales Capacity Planner](https://seankhenry.com/tools/sales-capacity-planner) | How many reps you need, hired by when, to hit the number, with capacity month by month. Runs in the browser. | [Source](https://github.com/shenrydev/sales-capacity-planner) |
+| [CAC Payback and LTV Calculator](https://seankhenry.com/tools/cac-payback-ltv-calculator) | What a customer costs to win, how long it takes to earn that back, and what a customer is worth, with the definition in use shown. Runs in the browser. | [Source](https://github.com/shenrydev/cac-payback-ltv-calculator) |
 
 ## Contributing
 

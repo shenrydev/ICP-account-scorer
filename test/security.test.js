@@ -633,9 +633,14 @@ test("the README lists every other tool in the series, each with its page and it
       ["https://seankhenry.com/tools/gtm-systems-scorecard", "https://github.com/shenrydev/GTM-Systems-Scorecard"],
       ["https://seankhenry.com/tools/reverse-funnel-calculator", "https://github.com/shenrydev/reverse-funnel-calculator"],
       ["https://seankhenry.com/tools/pipeline-coverage-calculator", "https://github.com/shenrydev/pipeline-coverage-calculator"],
+      ["https://seankhenry.com/tools/account-research-brief", "https://github.com/shenrydev/account-research-brief"],
+      ["https://seankhenry.com/tools/call-transcript-to-crm-notes", "https://github.com/shenrydev/call-transcript-to-crm-notes"],
+      ["https://seankhenry.com/tools/sales-capacity-planner", "https://github.com/shenrydev/sales-capacity-planner"],
+      ["https://seankhenry.com/tools/cac-payback-ltv-calculator", "https://github.com/shenrydev/cac-payback-ltv-calculator"],
     ]
   );
   assert.doesNotMatch(section, /icp-account-scorer/i);
   assert.match(section, /This is one of a series of open source GTM tools\./);
-  assert.doesNotMatch(section, /one of (\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen)\b/i);
+  assert.doesNotMatch(section, /one of (\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen)\b/i);
+  assert.equal(rows.length, 16);
 });

@@ -1,6 +1,6 @@
 {
   "name": "icp-account-scorer",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Score a CSV of accounts against your ideal customer profile, with a tier and the reasons for every account. Runs entirely in the browser.",
   "license": "MIT",
