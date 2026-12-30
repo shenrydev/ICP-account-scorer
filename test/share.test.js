@@ -113,3 +113,47 @@ test("markup in a name comes back as the same plain text, for the page to place 
   const mine = Rules.normalizeIcp(Object.assign({}, icp, { name: "<img src=x onerror=alert(1)>" }));
   assert.equal(decode(Share.encode(mine)).name, "<img src=x onerror=alert(1)>");
 });
+
+// ---- A legal profile that is too long for a link ----
+
+const longProfile = () =>
+  Rules.normalizeIcp(
+    Object.assign({}, icp, {
+      criteria: Array.from({ length: 20 }, (unused, c) => ({
+        column: "industry",
+        op: "oneof",
+        role: "score",
+        weight: 1,
+        min: null,
+        max: null,
+        terms: Array.from({ length: 40 }, (unused2, t) => "value number " + c + " of term " + t + " padded out"),
+      })),
+    })
+  );
+
+test("fits says whether decode would look at a fragment, by the same limit", () => {
+  assert.equal(Share.fits("#" + Share.encode(icp)), true);
+  assert.equal(Share.fits("#" + "a".repeat(Share.MAX_LENGTH - 1)), true);
+  assert.equal(Share.fits("#" + "a".repeat(Share.MAX_LENGTH)), false);
+  assert.equal(Share.fits(null), false);
+  assert.equal(Share.fits(12), false);
+});
+
+test("a legal profile of 20 criteria with 40 values each is too long for a link, and fits says so", () => {
+  const big = longProfile();
+  assert.notEqual(big, null);
+  const fragment = "#" + Share.encode(big);
+  assert.ok(fragment.length > Share.MAX_LENGTH);
+  assert.equal(decode(fragment), null);
+  assert.equal(Share.fits(fragment), false);
+});
+
+test("every fragment that fits and was made by encode opens again", () => {
+  for (let terms = 0; terms <= 40; terms += 4) {
+    const profile = longProfile();
+    profile.criteria.forEach((criterion) => (criterion.terms = criterion.terms.slice(0, terms)));
+    profile.criteria.forEach((criterion) => terms === 0 && (criterion.op = "notblank"));
+    const fragment = "#" + Share.encode(profile);
+    assert.equal(decode(fragment) !== null, Share.fits(fragment), "terms " + terms);
+  }
+});

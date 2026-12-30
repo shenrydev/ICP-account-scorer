@@ -102,7 +102,14 @@
     });
   }
 
-  var api = { PREFIX: PREFIX, VERSION: VERSION, MAX_LENGTH: MAX_LENGTH, encode: encode, decode: decode };
+  // Whether a fragment made by encode, with its leading "#", is short enough
+  // for decode to look at. A profile with many long values can be legal and
+  // still too long for a link, and a link that is too long opens as nothing.
+  function fits(fragment) {
+    return typeof fragment === "string" && fragment.length <= MAX_LENGTH;
+  }
+
+  var api = { PREFIX: PREFIX, VERSION: VERSION, MAX_LENGTH: MAX_LENGTH, encode: encode, decode: decode, fits: fits };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.IcpScorerShare = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

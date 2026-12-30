@@ -472,6 +472,61 @@ test("the copied link holds the profile and nothing else, and opening it restore
   assert.equal(opened.get("headline").textContent, "9 of 60");
 });
 
+// A legal profile that is too long for a link: 20 criteria with 40 values each.
+function longProfile() {
+  return Rules.normalizeIcp(
+    Object.assign({}, EXAMPLE, {
+      criteria: Array.from({ length: 20 }, (unused, c) => ({
+        column: "industry",
+        op: "oneof",
+        role: "score",
+        weight: 1,
+        min: null,
+        max: null,
+        terms: Array.from({ length: 40 }, (unused2, t) => "value number " + c + " of term " + t + " padded out"),
+      })),
+    })
+  );
+}
+
+test("a profile too long for a link is refused with a reason, and no dead link is copied", () => {
+  const page = withExample();
+  page.pick("profile-file", Profile.toText(longProfile()));
+  assert.equal(page.get("criteria").children.length, 20);
+  page.click("copy-link");
+  assert.deepEqual(page.copied, []);
+  assert.equal(page.get("copy-status").textContent, "");
+  assert.equal(page.get("link-error").hidden, false);
+  assert.match(page.get("link-error").textContent, /^This profile is too long for a link: \d+ characters, and a link can hold 12000\. No link was copied\. Use "Save profile as a file" in step 2 instead, and send the file\.$/);
+  const stated = Number(page.get("link-error").textContent.match(/(\d+) characters/)[1]);
+  assert.equal(stated, Share.encode(longProfile()).length + 1);
+  // The file still works for the same profile.
+  page.click("save-profile");
+  assert.deepEqual(Profile.fromText(page.downloads[0].text, Rules.normalizeIcp).icp, longProfile());
+  // A profile that fits again copies a link, and the message goes away.
+  page.pick("profile-file", Profile.toText(EXAMPLE));
+  assert.equal(page.get("link-error").hidden, true);
+  page.click("copy-link");
+  assert.deepEqual(page.copied, [PAGE_URL + "#" + Share.encode(EXAMPLE)]);
+  assert.equal(page.get("link-error").hidden, true);
+});
+
+test("every link the page copies opens again in a fresh page", () => {
+  for (const terms of [1, 10, 20, 30, 40]) {
+    const profile = longProfile();
+    profile.criteria.forEach((criterion) => (criterion.terms = criterion.terms.slice(0, terms)));
+    const page = withExample();
+    page.pick("profile-file", Profile.toText(profile));
+    page.click("copy-link");
+    if (page.copied.length === 0) {
+      assert.equal(page.get("link-error").hidden, false, "terms " + terms);
+      continue;
+    }
+    const opened = openPage("#" + page.copied[0].split("#")[1]);
+    assert.equal(opened.get("criteria").children.length, 20, "terms " + terms);
+  }
+});
+
 test("a link pasted into a page that is already open replaces the profile and keeps the accounts", () => {
   const page = withExample();
   const other = Rules.normalizeIcp(Object.assign({}, EXAMPLE, { name: "Other", criteria: [EXAMPLE.criteria[1]] }));

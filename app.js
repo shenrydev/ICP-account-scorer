@@ -761,6 +761,7 @@
     byId("results-empty").hidden = any;
     byId("results-body").hidden = !any;
     byId("copy-box").hidden = true;
+    hideError("link-error");
     if (!any) {
       byId("backtest").hidden = true;
       byId("results-empty").textContent =
@@ -1303,7 +1304,25 @@
   });
 
   byId("copy-link").addEventListener("click", function () {
-    copyText(icpLink(), "Link copied. It holds the profile only: no accounts and no key.", "Copy this link by hand");
+    var link = icpLink();
+    var fragment = link.slice(link.indexOf("#"));
+    // A link is only handed over if this page could open it again. A profile
+    // with many long values is too long for a link, and one that the reader
+    // refuses would open as an empty page.
+    if (!Share.fits(fragment)) {
+      showError(
+        "link-error",
+        "This profile is too long for a link: " + fragment.length + " characters, and a link can hold " + Share.MAX_LENGTH +
+          ". No link was copied. Use \"Save profile as a file\" in step 2 instead, and send the file."
+      );
+      return;
+    }
+    if (Share.decode(fragment, Rules.normalizeIcp) === null) {
+      showError("link-error", "This profile could not be packed into a link that opens again. No link was copied. Use \"Save profile as a file\" in step 2 instead.");
+      return;
+    }
+    hideError("link-error");
+    copyText(link, "Link copied. It holds the profile only: no accounts and no key.", "Copy this link by hand");
   });
 
   byId("save-csv").addEventListener("click", function () {
