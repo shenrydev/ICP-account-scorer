@@ -542,6 +542,30 @@ test("the README gives the same advice about keys", () => {
   assert.match(readme, /revoke/);
 });
 
+test("the README states the weight range, the preview button and the file limits as the code has them", () => {
+  const readme = read("README.md");
+  const app = read("app.js");
+  // The weight: the editor and the checker both take 0 up to the limit.
+  assert.match(app, /weight\.min = "0";/);
+  assert.equal(Rules.normalizeCriterion({ column: "a", op: "notblank", role: "score", weight: 0, min: null, max: null, terms: [] }).weight, 0);
+  assert.equal(Rules.normalizeCriterion({ column: "a", op: "notblank", role: "score", weight: Rules.LIMITS.weight + 1, min: null, max: null, terms: [] }), null);
+  assert.match(readme, new RegExp("each criterion has a weight from 0 to " + Rules.LIMITS.weight + "\\."));
+  assert.doesNotMatch(readme, /weight from 1 to/);
+  // Every button the README names in quotes after "press" is a button on the page.
+  const label = html.match(/<button type="button" id="ai-preview" class="button">([^<]+)<\/button>/)[1];
+  assert.match(readme, new RegExp('press "' + label + '", and then press Send\\.'));
+  assert.doesNotMatch(readme, /Preview the first request/);
+  // Too many columns is refused, not cut. Too many accounts is cut.
+  const wide = Csv.parse(Array.from({ length: Csv.LIMITS.columns + 1 }, (unused, i) => "c" + i).join(",") + "\n" + "1,".repeat(Csv.LIMITS.columns) + "1\n");
+  assert.equal(wide.ok, false);
+  assert.match(wide.message, /The limit is 60\./);
+  const flat = (text) => text.replace(/\s+/g, " ");
+  assert.match(flat(readme), /A file over 5 MB, or with more than 60 columns, is refused with a message\. A file with more than 10,000 accounts is cut at 10,000, and the page says so\./);
+  assert.match(flat(read("SECURITY.md")), /A file over 5 MB or with more than 60 columns is refused, and a file is cut at 10,000 accounts\./);
+  assert.match(flat(html), /A file over 5 MB or with more than 60 columns is refused\. A file with more than 10,000 accounts is cut at 10,000\./);
+  for (const text of [readme, read("SECURITY.md"), html]) assert.doesNotMatch(flat(text), /cut at 10,000 accounts and 60 columns|60 columns are refused or cut/);
+});
+
 test("the page says the score is the user's own criteria and not a prediction", () => {
   assert.match(html.replace(/\s+/g, " "), /It is not a prediction, and it is only as good as the criteria and the data\./);
   assert.match(html.replace(/\s+/g, " "), /The defaults are examples, not a standard\./);

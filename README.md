@@ -20,7 +20,7 @@ The built-in example, 60 made-up companies, at 1280 pixels wide.
 
 - **Loads a CSV:** pick a file or paste the text. It is read in your browser. Commas, semicolons, tabs and bars are detected as the separator.
 - **A profile made of criteria:** each criterion checks one column. A number is in a range, a cell is one of a list, a cell contains or does not contain some text, or a cell is not blank.
-- **Weights:** each criterion has a weight from 1 to 100. The score is the weighted share of criteria met.
+- **Weights:** each criterion has a weight from 0 to 100. The score is the weighted share of criteria met.
 - **Must have:** a criterion can be marked as a must-have. An account that fails one is Not a fit, or has its score capped. You choose which.
 - **Disqualify if true:** a criterion can rule an account out. It scores 0 and is Not a fit.
 - **Tiers:** A, B, C and Not a fit, with cut-offs you can edit.
@@ -120,7 +120,7 @@ Every company in the example is invented, and so is every outcome. The outcomes 
 
 ## AI reasons
 
-This mode is off until you use it. Nothing is sent unless you paste a key, press "Preview the first request", and then press Send.
+This mode is off until you use it. Nothing is sent unless you paste a key, press "Preview what will be sent", and then press Send.
 
 - **Providers:** Anthropic (the Messages API) and OpenAI (the Chat Completions API). You pick the provider and type or pick a model id. The model field starts on an example for each provider, a mid-tier model for Anthropic, with others offered as suggestions. Model names change, so type the one your key can use.
 - **What is sent:** for each account you selected, the columns you ticked, plus your profile text. Nothing else. The outcome column is not ticked unless you tick it, and the backtest is never sent. The page shows how many requests will be made and the exact body of the first one before anything is sent.
@@ -155,7 +155,7 @@ Details and how to check it yourself are in [SECURITY.md](SECURITY.md).
 - A profile file over 512 KB is refused. The largest profile this tool can save is smaller than that.
 - The weights and cut-offs are yours. The defaults are examples, not a standard, and there is no data about other companies in the tool.
 - "Is one of" needs the whole cell to match. Use "contains any of" for cells that hold a list.
-- Files over 5 MB are refused. A file is cut at 10,000 accounts and 60 columns, and the page says so.
+- A file over 5 MB, or with more than 60 columns, is refused with a message. A file with more than 10,000 accounts is cut at 10,000, and the page says so.
 - A profile holds at most 20 criteria, and a criterion at most 40 values.
 - AI mode sends at most 50 accounts in one run, and a cell longer than 500 characters is cut before it is sent.
 - A model can be wrong, can be steered by text in a cell, and may answer differently each time.

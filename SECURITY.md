@@ -75,7 +75,7 @@ You can also download the repo, turn off your internet connection, and open `ind
 | Running text as code | The policy blocks `eval` and similar. Inline scripts and inline styles are blocked too. |
 | A cell that a spreadsheet would run as a formula when you open the scored CSV | The download is written by one function. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading apostrophe, unless it is a plain signed number or a phone number. |
 | Markdown, markup or a link inside a cell, copied in the summary | Every value goes through one escape function. Line breaks become spaces, so a value cannot start a heading or a table row, and a bare address is not turned into a link. |
-| A very large file or reply that freezes the page | Files over 5 MB are refused, and a file is cut at 10,000 accounts and 60 columns. A reply is cut at a fixed size before it is read. |
+| A very large file or reply that freezes the page | A file over 5 MB or with more than 60 columns is refused, and a file is cut at 10,000 accounts. A reply is cut at a fixed size before it is read. |
 | Another site embedding the tool to trick you (clickjacking) | The page stays hidden unless it is the top-level page. |
 | A download with a misleading name | Each of the two downloads, the scored CSV and the profile file, has its own fixed file name. No typed text is used in either. |
 | A value chosen to break the page's own code, such as `__proto__` | Columns are matched by position, the profile is a plain list, and a provider is looked up only among the two the page defines. |
