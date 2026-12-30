@@ -77,15 +77,19 @@
     return { rows: rows, truncated: false };
   }
 
-  // Turns the first row into unique, non-empty column names.
+  // Turns the first row into unique, non-empty column names. A name that is
+  // already taken gets " (2)", then " (3)", and so on until it is one that
+  // no other column has, so a file that already holds "A (2)" cannot end up
+  // with two columns of that name. Capitals do not make a name different.
   function cleanHeaders(first) {
-    var seen = {};
+    var taken = {};
     return first.map(function (raw, index) {
       var name = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim() || "Column " + (index + 1);
       if (name.length > 120) name = name.slice(0, 120);
-      var key = " " + name.toLowerCase();
-      seen[key] = (seen[key] || 0) + 1;
-      return seen[key] > 1 ? name + " (" + seen[key] + ")" : name;
+      var unique = name;
+      for (var n = 2; taken[" " + unique.toLowerCase()] === true; n++) unique = name + " (" + n + ")";
+      taken[" " + unique.toLowerCase()] = true;
+      return unique;
     });
   }
 

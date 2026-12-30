@@ -906,17 +906,18 @@
 
   // The columns ticked for sending when the user has not chosen: the
   // account name and the columns the profile uses, less the outcome column.
+  // Columns are kept by their position in the file, never by their name.
   function defaultAiColumns() {
     if (table === null) return [];
     var picked = [];
     // The outcome column is never ticked here, even when a criterion checks
     // it or it is the name column. It is sent only if the user ticks it.
-    if (nameIndex >= 0 && nameIndex !== outcomeIndex) picked.push(table.headers[nameIndex]);
+    if (nameIndex >= 0 && nameIndex !== outcomeIndex) picked.push(nameIndex);
     icp.criteria.forEach(function (criterion) {
       if (Rules.incompleteReason(criterion) !== "") return;
       var position = Rules.matchHeader(table.headers, criterion.column);
       if (position < 0 || position === outcomeIndex) return;
-      if (picked.indexOf(table.headers[position]) === -1) picked.push(table.headers[position]);
+      if (picked.indexOf(position) === -1) picked.push(position);
     });
     return picked;
   }
@@ -938,13 +939,13 @@
       var input = make("input");
       input.type = "checkbox";
       input.id = "col-" + index;
-      input.checked = picked.indexOf(header) !== -1;
+      input.checked = picked.indexOf(index) !== -1;
       label.setAttribute("for", input.id);
       input.addEventListener("change", function () {
-        var now = currentAiColumns().filter(function (name) {
-          return name !== header;
+        var now = currentAiColumns().filter(function (position) {
+          return position !== index;
         });
-        if (input.checked) now.push(header);
+        if (input.checked) now.push(index);
         aiColumns = now;
         aiColumnsTouched = true;
         invalidatePreview();

@@ -109,13 +109,15 @@
     return typeof value === "string" && /^[\x21-\x7e]{8,400}$/.test(value);
   }
 
-  // The columns of one account that will be sent: only the headers the user
+  // The columns of one account that will be sent: only the columns the user
   // ticked, in file order, each value tidied and cut to a fixed length.
-  // Returns a list of [header, value] pairs.
+  // `ticked` is a list of column positions, not names, so two columns can
+  // never stand in for each other. Returns a list of [header, value] pairs.
   function accountFields(headers, row, ticked) {
     var fields = [];
+    if (!Array.isArray(ticked)) return fields;
     for (var i = 0; i < headers.length && fields.length < LIMITS.columns; i++) {
-      if (ticked.indexOf(headers[i]) === -1) continue;
+      if (ticked.indexOf(i) === -1) continue;
       fields.push([cut(tidy(headers[i]), 120), cut(tidy(row[i]), LIMITS.cell)]);
     }
     return fields;

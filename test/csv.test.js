@@ -46,6 +46,27 @@ test("blank and repeated column names are made unique", () => {
   assert.deepEqual(out.headers, ["name", "Column 2", "Name (2)", "name (3)"]);
 });
 
+test("a repeated name never lands on a name the file already has", () => {
+  assert.deepEqual(Csv.parse("A,A,A (2)\n1,2,3\n").headers, ["A", "A (2)", "A (2) (2)"]);
+  assert.deepEqual(Csv.parse("A (2),A,A\n1,2,3\n").headers, ["A (2)", "A", "A (3)"]);
+  assert.deepEqual(Csv.parse("a,A (2),A,a (3),A\n1,2,3,4,5\n").headers, ["a", "A (2)", "A (3)", "a (3) (2)", "A (4)"]);
+  assert.deepEqual(Csv.parse(",Column 1,Column 1\n1,2,3\n").headers, ["Column 1", "Column 1 (2)", "Column 1 (3)"]);
+});
+
+test("every set of column names comes out unique, whatever the file holds", () => {
+  const pool = ["A", "a", "A (2)", "a (2)", "A (3)", "", " ", "Column 1", "Column 2", "A (2) (2)", "x".repeat(130), "x".repeat(120) + " (2)"];
+  let seed = 7;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648);
+  for (let round = 0; round < 300; round++) {
+    const names = Array.from({ length: 2 + (next() % 9) }, () => pool[next() % pool.length]);
+    const out = Csv.parse(names.map((name) => '"' + name + '"').join(",") + "\n" + names.map(() => "1").join(",") + "\n");
+    assert.equal(out.ok, true);
+    const folded = out.headers.map((name) => name.toLowerCase());
+    assert.equal(new Set(folded).size, folded.length, JSON.stringify(names) + " gave " + JSON.stringify(out.headers));
+    out.headers.forEach((name) => assert.notEqual(name.trim(), ""));
+  }
+});
+
 test("a column called __proto__ or constructor is an ordinary column", () => {
   const out = Csv.parse("__proto__,constructor,toString\n1,2,3\n");
   assert.deepEqual(out.headers, ["__proto__", "constructor", "toString"]);

@@ -138,20 +138,31 @@ test("a model id is trimmed and kept as typed", () => {
 // ---- The prompt, and account data as data ----
 
 test("only the ticked columns are sent, in file order", () => {
-  const fields = Ai.accountFields(["company", "notes", "employees", "owner email"], ["Alder Works", "private", "120", "a@b.example"], ["employees", "company"]);
+  const fields = Ai.accountFields(["company", "notes", "employees", "owner email"], ["Alder Works", "private", "120", "a@b.example"], [2, 0]);
   assert.deepEqual(fields, [["company", "Alder Works"], ["employees", "120"]]);
 });
 
+test("columns are picked by position, so two with the same name never stand in for each other", () => {
+  const headers = ["company", "notes", "notes"];
+  const row = ["Alder Works", "public", "private"];
+  assert.deepEqual(Ai.accountFields(headers, row, [0, 1]), [["company", "Alder Works"], ["notes", "public"]]);
+  assert.deepEqual(Ai.accountFields(headers, row, [2]), [["notes", "private"]]);
+  // A name is not a position, and neither is anything else that is not a whole number in range.
+  assert.deepEqual(Ai.accountFields(headers, row, ["notes", "company", "1", -1, 3, 1.5, null]), []);
+  assert.deepEqual(Ai.accountFields(headers, row, "notes"), []);
+  assert.deepEqual(Ai.accountFields(headers, row, undefined), []);
+});
+
 test("a long cell is cut and control characters are removed before sending", () => {
-  const fields = Ai.accountFields(["a"], ["x".repeat(600) + "\u0000\u0007"], ["a"]);
+  const fields = Ai.accountFields(["a"], ["x".repeat(600) + "\u0000\u0007"], [0]);
   assert.equal(fields[0][1].length, 503);
   assert.ok(fields[0][1].endsWith("..."));
-  assert.deepEqual(Ai.accountFields(["a"], ["one\r\n\ttwo\u200b\u202ethree"], ["a"]), [["a", "one two three"]]);
+  assert.deepEqual(Ai.accountFields(["a"], ["one\r\n\ttwo\u200b\u202ethree"], [0]), [["a", "one two three"]]);
 });
 
 test("at most 30 columns are sent for one account", () => {
   const headers = Array.from({ length: 40 }, (_, i) => "c" + i);
-  assert.equal(Ai.accountFields(headers, headers.map(() => "v"), headers).length, 30);
+  assert.equal(Ai.accountFields(headers, headers.map(() => "v"), headers.map((unused, i) => i)).length, 30);
 });
 
 test("the prompt puts the profile and the account in separate marked blocks", () => {

@@ -750,6 +750,49 @@ test("only the ticked columns leave the page", async () => {
   });
 });
 
+test("in a file with repeated column names, ticking one column sends that column and not its twin", async () => {
+  const page = openPage("", () => anthropicOk(good));
+  page.paste("company,A,A,A (2)\nAlder Works,alpha-private,second-wanted,third-private\nBirch Labs,beta-private,two-wanted,three-private\n");
+  // Every column has its own name, and its own box.
+  const labels = page.get("ai-columns").children.map((label) => label.children[1].textContent);
+  assert.deepEqual(labels, ["company", "A", "A (2)", "A (2) (2)"]);
+  page.click("add-criterion");
+  page.choose("c0-op", "notblank");
+  assert.deepEqual([0, 1, 2, 3].map((i) => page.get("col-" + i).checked), [true, true, false, false]);
+  page.tick("col-1", false);
+  page.tick("col-2", true);
+  assert.deepEqual([0, 1, 2, 3].map((i) => page.get("col-" + i).checked), [true, false, true, false]);
+  page.type("api-key", KEY);
+  page.click("ai-preview");
+  assert.match(page.get("ai-preview-what").textContent, /these columns: company, A \(2\)\. /);
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 2);
+  page.requests.forEach((request) => {
+    const content = JSON.parse(request.init.body).messages[0].content;
+    const block = JSON.parse(content.slice(content.indexOf("<account_data>") + 15, content.indexOf("</account_data>")));
+    assert.deepEqual(Object.keys(block), ["1. company", "2. A (2)"]);
+    assert.doesNotMatch(request.init.body, /-private/);
+    assert.match(request.init.body, /second-wanted|two-wanted/);
+  });
+});
+
+test("a column name that is also a number or a position is never mistaken for another column", async () => {
+  const page = openPage("", () => anthropicOk(good));
+  page.paste("company,0,2,1\nAlder Works,zero-private,two-private,one-ok\n");
+  page.click("add-criterion");
+  page.choose("c0-column", "1");
+  page.choose("c0-op", "notblank");
+  assert.deepEqual([0, 1, 2, 3].map((i) => page.get("col-" + i).checked), [true, false, false, true]);
+  page.type("api-key", KEY);
+  page.click("ai-preview");
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 1);
+  assert.doesNotMatch(page.requests[0].init.body, /zero-private|two-private/);
+  assert.match(page.requests[0].init.body, /one-ok/);
+});
+
 test("with no column ticked nothing can be sent", async () => {
   const page = withExample();
   page.type("api-key", KEY);
