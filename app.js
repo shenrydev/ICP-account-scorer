@@ -1078,7 +1078,13 @@
             if (reply.kind === "auth" || reply.kind === "rate" || reply.kind === "request") problem = reply.message;
           }
         } else note = Ai.outcomeMessage(outcome.kind);
-        aiNotes[job.row] = note;
+        // A new attempt that failed takes the earlier result for that account
+        // away, so an old score is never on screen in place of the failure.
+        // An account whose request was never sent in this run, or was dropped
+        // when Stop was pressed, was not tried again and keeps what it had.
+        var untried = outcome.kind === "notsent" || outcome.kind === "stopped";
+        if (note !== null && !untried) aiResults[job.row] = null;
+        aiNotes[job.row] = untried && aiResults[job.row] ? null : note;
         byId("ai-progress").textContent = "Sending. " + finished + " of " + plan.jobs.length + " done.";
         if (hasScores()) renderAccounts();
       },

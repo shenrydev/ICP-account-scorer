@@ -866,6 +866,78 @@ test("a failed connection is reported in fixed words, without the browser's erro
   assert.ok(!page.everything().includes("Failed to send"));
 });
 
+test("a rerun that fails for an account takes its earlier AI score away and shows the failure", async () => {
+  for (const [bad, words] of [
+    [() => ({ status: 500, body: "{}" }), /./],
+    [() => anthropicOk({ fit_score: 500, reason: "x", angle: "y" }), /./],
+    [() => "fail", /could not reach the provider/],
+  ]) {
+    let failing = false;
+    const page = withExample(() => (failing ? bad() : anthropicOk(good)));
+    page.type("api-key", KEY);
+    page.type("ai-count", "2");
+    page.click("ai-preview");
+    page.click("ai-send");
+    await page.settle();
+    assert.deepEqual([0, 1].map((r) => page.rows()[r].children[5].textContent), ["77", "77"]);
+    failing = true;
+    page.click("ai-preview");
+    page.click("ai-send");
+    await page.settle();
+    assert.equal(page.requests.length, 4);
+    [0, 1].forEach((r) => {
+      const row = page.rows()[r].children;
+      // No old score, no old reason and no old angle: the failure is what shows.
+      assert.equal(row[5].textContent, "");
+      assert.match(row[6].textContent, words);
+      assert.notEqual(row[6].textContent, good.reason);
+      assert.equal(row[6].className, "wrap ai-note");
+      assert.equal(row[7].textContent, "");
+    });
+    assert.equal(page.get("ai-progress").textContent, "Finished. 0 accounts have an AI score, and 2 could not be used.");
+    assert.equal(page.get("ai-stale").hidden, true);
+    // The download no longer carries the scores that were taken away.
+    page.click("save-csv");
+    assert.doesNotMatch(page.downloads[0].text, /AI fit score|Ask how leads are routed/);
+  }
+});
+
+test("a rerun that fails for one account keeps the fresh scores of the others", async () => {
+  let run = 0;
+  const page = withExample((index) => (run === 1 && index === 2 ? { status: 500, body: "{}" } : anthropicOk(Object.assign({}, good, { fit_score: run === 1 ? 55 : 77 }))));
+  page.type("api-key", KEY);
+  page.type("ai-count", "2");
+  page.click("ai-preview");
+  page.click("ai-send");
+  await page.settle();
+  run = 1;
+  page.click("ai-preview");
+  page.click("ai-send");
+  await page.settle();
+  const scores = [0, 1].map((r) => page.rows()[r].children[5].textContent).sort();
+  assert.deepEqual(scores, ["", "55"]);
+  assert.equal(page.get("ai-progress").textContent, "Finished. 1 account has an AI score, and 1 could not be used.");
+});
+
+test("an account that a later run never reached keeps its earlier AI score", async () => {
+  let refuse = false;
+  const page = withExample(() => (refuse ? { status: 401, body: "{}" } : anthropicOk(good)));
+  page.type("api-key", KEY);
+  page.click("ai-preview");
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.rows()[9].children[5].textContent, "77");
+  refuse = true;
+  page.click("ai-preview");
+  page.click("ai-send");
+  await page.settle();
+  // Three were tried and refused. The other seven were not sent, and keep what they had.
+  const cells = page.rows().slice(0, 10).map((row) => row.children[5].textContent);
+  assert.equal(cells.filter((text) => text === "").length, 3);
+  assert.equal(cells.filter((text) => text === "77").length, 7);
+  assert.equal(page.rows()[9].children[6].textContent, good.reason);
+});
+
 test("Stop ends a run: what is in flight is dropped and nothing more is sent", async () => {
   const page = withExample(() => "hang");
   page.type("api-key", KEY);
