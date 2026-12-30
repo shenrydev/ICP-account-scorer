@@ -190,6 +190,26 @@
     return out.join("\n");
   }
 
+  // The header row of the download: the file's own names, then the added
+  // ones. An added name that the file, or an earlier added column, already
+  // uses gets " (2)", then " (3)", until it is free, so no two columns of
+  // the download share a name. Capitals do not make a name different. The
+  // file's own names are never changed.
+  function addedHeaders(headers, added) {
+    var taken = {};
+    headers.forEach(function (name) {
+      taken[" " + String(name).toLowerCase()] = true;
+    });
+    return headers.concat(
+      added.map(function (name) {
+        var unique = name;
+        for (var n = 2; taken[" " + unique.toLowerCase()] === true; n++) unique = name + " (" + n + ")";
+        taken[" " + unique.toLowerCase()] = true;
+        return unique;
+      })
+    );
+  }
+
   // The rows of the download: every original column, then the score columns,
   // then what the outcome counted as when a backtest is on, then the AI
   // columns when at least one account has an AI result. Rows stay
@@ -200,7 +220,7 @@
       return Boolean(entry);
     });
     var backtest = context.backtest && context.backtest.ok ? context.backtest : null;
-    var rows = [context.table.headers.concat(SCORE_HEADERS, backtest ? [BACKTEST_HEADER] : [], anyAi ? AI_HEADERS : [])];
+    var rows = [addedHeaders(context.table.headers, SCORE_HEADERS.concat(backtest ? [BACKTEST_HEADER] : [], anyAi ? AI_HEADERS : []))];
     context.table.rows.forEach(function (cells, row) {
       var account = result.accounts[row];
       var line = cells.concat([
@@ -230,6 +250,7 @@
     accountName: accountName,
     notes: notes,
     settingLines: settingLines,
+    addedHeaders: addedHeaders,
     buildSummary: buildSummary,
     buildCsvRows: buildCsvRows,
   };

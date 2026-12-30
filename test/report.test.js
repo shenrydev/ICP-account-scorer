@@ -202,6 +202,32 @@ test("the three AI columns are added only when an account has an AI result", () 
   withAi.forEach((row) => assert.equal(row.length, 17));
 });
 
+test("an added column never takes a name the file already has", () => {
+  const mine = Csv.parse("Company,Notes,ICP score,icp tier,Notes (2),AI reason,Backtest outcome\nAlder Works,keep,old,old,old,old,Won\nBirch Labs,keep,old,old,old,old,Lost\n");
+  const profile = Rules.normalizeIcp(Object.assign({}, icp, { criteria: [{ column: "Company", op: "notblank", role: "score", weight: 1, min: null, max: null, terms: [] }] }));
+  const scored = Rules.scoreAll(profile, mine);
+  const Backtest = require("../backtest.js");
+  const backtest = Backtest.run(scored, mine, 6, ["won"], ["lost"], { tiers: Rules.TIERS, noScore: Rules.NO_SCORE });
+  const rows = Report.buildCsvRows(scored, context({ icp: profile, table: mine, lines: Rules.describeIcp(profile), backtest, ai: [{ score: 70, reason: "r", angle: "a" }, null] }));
+  const headers = rows[0];
+  assert.deepEqual(headers.slice(0, 7), mine.headers);
+  assert.deepEqual(headers.slice(7), ["ICP score (2)", "ICP tier (2)", "Criteria met", "Criteria not met", "Missing fields", "Notes (3)", "Backtest outcome (2)", "AI fit score", "AI reason (2)", "AI opening angle"]);
+  const folded = headers.map((name) => name.toLowerCase());
+  assert.equal(new Set(folded).size, folded.length);
+  // The file's own cells are where they were, and the added ones follow.
+  assert.deepEqual(rows[1].slice(0, 7), ["Alder Works", "keep", "old", "old", "old", "old", "Won"]);
+  assert.equal(rows[1][7], 100);
+  // Read back, the download has as many distinct names as columns.
+  const back = Csv.parse(Csv.serialize(rows));
+  assert.deepEqual(back.headers, headers);
+});
+
+test("a file that has none of the added names gets them unchanged", () => {
+  assert.deepEqual(Report.addedHeaders(["a", "b"], ["Notes", "ICP score"]), ["a", "b", "Notes", "ICP score"]);
+  assert.deepEqual(Report.addedHeaders(["notes", "Notes (2)", "NOTES (3)"], ["Notes", "Notes"]), ["notes", "Notes (2)", "NOTES (3)", "Notes (4)", "Notes (5)"]);
+  assert.deepEqual(Report.addedHeaders(["__proto__", "constructor"], ["constructor", "toString"]), ["__proto__", "constructor", "constructor (2)", "toString"]);
+});
+
 test("a formula in an original cell, a column name, a criterion or a model's reply is neutralized in the file", () => {
   const small = { headers: ["=cmd()", "industry"], rows: [["=HYPERLINK(\"http://bad.example\")", "@SUM(A1)"], ["+1+1", "-x"]] };
   const mine = Object.assign(Rules.blankIcp(), { criteria: [{ column: "=cmd()", op: "notblank", role: "score", weight: 1, min: null, max: null, terms: [] }, { column: "industry", op: "oneof", role: "score", weight: 1, min: null, max: null, terms: ["=evil"] }] });
