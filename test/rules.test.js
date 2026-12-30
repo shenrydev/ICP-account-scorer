@@ -549,3 +549,98 @@ test("each blank profile is its own copy", () => {
   assert.deepEqual(Rules.blankIcp().tiers, { a: 80, b: 60, c: 40 });
   assert.deepEqual(Rules.blankIcp().criteria, []);
 });
+
+// ---- The missing data report ----
+
+const Csv = require("../csv.js");
+const Sample = require("../sample.js");
+
+test("each detail says why a criterion could not be checked, and nothing when it could", () => {
+  const icp = icpOf([crit({ column: "employees", min: 1 }), crit({ column: "industry", op: "oneof", terms: ["Software"] }), crit({ column: "revenue", op: "notblank" })]);
+  const reasons = (row) => score(icp, ["industry", "employees"], row).details.map((detail) => detail.reason);
+  assert.deepEqual(reasons(["Software", "12"]), ["", "", "nocolumn"]);
+  assert.deepEqual(reasons(["", ""]), ["blank", "blank", "nocolumn"]);
+  assert.deepEqual(reasons(["   ", "about 200"]), ["unreadable", "blank", "nocolumn"]);
+  // A blank cell under an is-not-blank check is checked and not met. It is not missing.
+  assert.deepEqual(score(icpOf([crit({ column: "industry", op: "notblank" })]), ["industry"], [""]).details[0].reason, "");
+});
+
+test("the example's missing data report counts 21 checks in 15 accounts, split by reason", () => {
+  const table = Csv.parse(Sample.TEXT);
+  const result = Rules.scoreAll(Rules.normalizeIcp(Sample.ICP), table);
+  const report = Rules.missingReport(result);
+  assert.deepEqual([report.total, report.affected, report.checks], [60, 15, 21]);
+  assert.deepEqual(
+    report.criteria.map((row) => [row.column, row.role, row.missing, row.nocolumn, row.blank, row.unreadable, row.total]),
+    [
+      ["industry", "must", 0, 0, 0, 0, 60],
+      ["employees", "score", 7, 0, 6, 1, 60],
+      ["country", "score", 3, 0, 3, 0, 60],
+      ["tech used", "score", 3, 0, 3, 0, 60],
+      ["last funding year", "score", 5, 0, 5, 0, 60],
+      ["annual revenue band", "score", 0, 0, 0, 0, 60],
+      ["tech used", "disqualify", 3, 0, 3, 0, 60],
+    ]
+  );
+  assert.equal(report.accounts.length, 60);
+  const rumblebee = table.rows.findIndex((row) => row[0] === "Rumblebee Apps");
+  assert.deepEqual(
+    report.accounts[rumblebee].map((entry) => [entry.label, entry.reason, entry.why]),
+    [
+      ["employees is between 50 and 500", "unreadable", "unreadable value"],
+      ["tech used contains any of: Salesforce, HubSpot", "blank", "blank cell"],
+      ["tech used contains any of: Spreadsheets only", "blank", "blank cell"],
+    ]
+  );
+  assert.deepEqual(report.accounts[table.rows.findIndex((row) => row[0] === "Yarrowgate Software")], []);
+});
+
+test("the report agrees with the scoring: its counts are the details that came out missing", () => {
+  const table = Csv.parse(Sample.TEXT);
+  for (const missing of ["fail", "skip"]) {
+    const result = Rules.scoreAll(Rules.normalizeIcp(Object.assign({}, Sample.ICP, { missing })), table);
+    const report = Rules.missingReport(result);
+    let pairs = 0;
+    result.accounts.forEach((account, row) => {
+      const want = account.details.filter((detail) => detail.outcome === "missing").map((detail) => detail.label);
+      assert.deepEqual(report.accounts[row].map((entry) => entry.label), want);
+      report.accounts[row].forEach((entry) => assert.equal(entry.counted, missing === "fail" && result.accounts[row].details.find((d) => d.index === entry.index).role !== "disqualify"));
+      pairs += want.length;
+    });
+    assert.equal(report.checks, pairs);
+    report.criteria.forEach((row) => assert.equal(row.missing, row.nocolumn + row.blank + row.unreadable));
+    // By column, it adds up to what the coverage table says.
+    result.coverage.forEach((entry) => {
+      const sameColumn = report.criteria.filter((row) => row.column === entry.column);
+      sameColumn.filter((row) => !/is not blank/.test(row.label)).forEach((row) => assert.ok(row.missing <= entry.missing));
+    });
+  }
+});
+
+test("a column the file does not have is counted as not mapped for every account, whatever the check", () => {
+  const icp = icpOf([crit({ column: "revenue", min: 1 }), crit({ column: "segment", op: "notblank" }), crit({ column: "industry", op: "notblank" }), crit({ column: "half", role: "disqualify", op: "contains", terms: ["x"] })]);
+  const result = Rules.scoreAll(icp, { headers: ["industry"], rows: [["Software"], [""], ["Retail"]] });
+  const report = Rules.missingReport(result);
+  assert.deepEqual(report.criteria.map((row) => [row.column, row.nocolumn, row.blank, row.unreadable, row.missing]), [["revenue", 3, 0, 0, 3], ["segment", 3, 0, 0, 3], ["industry", 0, 0, 0, 0], ["half", 3, 0, 0, 3]]);
+  assert.deepEqual([report.affected, report.checks], [3, 9]);
+  report.accounts.forEach((entries) => assert.deepEqual(entries.map((entry) => entry.why), ["column not mapped", "column not mapped", "column not mapped"]));
+});
+
+test("a criterion that is not finished is not in the report, and an empty file or profile gives an empty one", () => {
+  const icp = icpOf([crit({ column: "employees" }), crit({ column: "industry", op: "oneof", terms: [] }), crit({ column: "employees", min: 5 })]);
+  const report = Rules.missingReport(Rules.scoreAll(icp, { headers: ["industry", "employees"], rows: [["", ""]] }));
+  assert.deepEqual(report.criteria.map((row) => row.index), [2]);
+  assert.deepEqual(report.accounts, [[{ index: 2, label: "employees is at least 5", reason: "blank", why: "blank cell", counted: true }]]);
+  assert.deepEqual(Rules.missingReport(Rules.scoreAll(icpOf([]), { headers: ["a"], rows: [["1"]] })), { criteria: [], accounts: [[]], affected: 0, checks: 0, total: 1 });
+  assert.deepEqual(Rules.missingReport(Rules.scoreAll(icp, { headers: ["a"], rows: [] })), { criteria: [], accounts: [], affected: 0, checks: 0, total: 0 });
+  assert.deepEqual(Rules.missingReport(null), { criteria: [], accounts: [], affected: 0, checks: 0, total: 0 });
+});
+
+test("hostile column names and values cannot become a reason or a counter in the report", () => {
+  const icp = icpOf([crit({ column: "__proto__", min: 1 }), crit({ column: "constructor", op: "oneof", terms: ["x"] }), crit({ column: "missing", min: 1 })]);
+  const result = Rules.scoreAll(icp, { headers: ["__proto__", "constructor"], rows: [["nocolumn", ""], ["blank", "unreadable"], ["5", "x"]] });
+  const report = Rules.missingReport(result);
+  assert.deepEqual(report.criteria.map((row) => [row.nocolumn, row.blank, row.unreadable, row.missing]), [[0, 0, 2, 2], [0, 1, 0, 1], [3, 0, 0, 3]]);
+  report.accounts.forEach((entries) => entries.forEach((entry) => assert.ok(Rules.MISSING_REASONS.includes(entry.reason))));
+  assert.deepEqual(Object.keys(report.criteria[0]), ["index", "label", "column", "role", "nocolumn", "blank", "unreadable", "missing", "total"]);
+});

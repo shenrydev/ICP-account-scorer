@@ -228,6 +228,109 @@ test("a file that has none of the added names gets them unchanged", () => {
   assert.deepEqual(Report.addedHeaders(["__proto__", "constructor"], ["constructor", "toString"]), ["__proto__", "constructor", "constructor (2)", "toString"]);
 });
 
+// ---- The missing data report ----
+
+const missing = Rules.missingReport(result);
+
+test("the summary gains the missing data report: a line for each criterion, then the accounts", () => {
+  const text = Report.buildSummary(result, context({ missing }));
+  const section = text.slice(text.indexOf("**Missing data by criterion**"), text.indexOf(Report.DISCLAIMER));
+  assert.ok(section.startsWith(`**Missing data by criterion**
+
+15 of 60 accounts have at least one criterion that could not be checked. Each one counts as not met. A disqualifier that could not be checked does not disqualify.
+
+| Criterion | Could not be checked | Column not mapped | Blank cell | Unreadable value |
+|---|---|---|---|---|
+| industry is one of: Software, Fintech | 0 of 60 | 0 | 0 | 0 |
+| employees is between 50 and 500 | 7 of 60 | 0 | 6 | 1 |
+| country is one of: United States, Canada, United Kingdom | 3 of 60 | 0 | 3 | 0 |
+| tech used contains any of: Salesforce, HubSpot | 3 of 60 | 0 | 3 | 0 |
+| last funding year is at least 2022 | 5 of 60 | 0 | 5 | 0 |
+| annual revenue band is not blank | 0 of 60 | 0 | 0 | 0 |
+| tech used contains any of: Spreadsheets only (disqualifier) | 3 of 60 | 0 | 3 | 0 |
+
+**The 15 accounts with a criterion that could not be checked, best first**
+
+| Account | Criteria not checked |
+|---|---|
+| Larkhollow Pay | last funding year is at least 2022 (blank cell) |
+`));
+  assert.match(section, /\| Rumblebee Apps \| employees is between 50 and 500 \(unreadable value\); tech used contains any of: Salesforce, HubSpot \(blank cell\); tech used contains any of: Spreadsheets only \(blank cell\) \|/);
+  assert.equal(section.split("\n").filter((line) => / \((blank cell|unreadable value|column not mapped)\)/.test(line)).length, 15);
+  // Without the report the summary is what it was.
+  assert.equal(Report.buildSummary(result, context()), EXPECTED);
+  assert.equal(text.replace(section, ""), EXPECTED);
+});
+
+test("the summary says so when missing values are left out, and when nothing is missing", () => {
+  const skip = Object.assign({}, icp, { missing: "skip" });
+  const scored = Rules.scoreAll(skip, table);
+  assert.match(Report.buildSummary(scored, context({ icp: skip, missing: Rules.missingReport(scored) })), /could not be checked\. Each one is left out of that account's math\./);
+  const full = { headers: ["company", "industry"], rows: [["Alder Works", "Software"]] };
+  const mine = Object.assign({}, icp, { criteria: [icp.criteria[0]] });
+  const one = Rules.scoreAll(mine, full);
+  const text = Report.buildSummary(one, context({ icp: mine, table: full, lines: Rules.describeIcp(mine), missing: Rules.missingReport(one) }));
+  assert.match(text, /\*\*Missing data by criterion\*\*\n\nEvery criterion could be checked for every account\.\n/);
+  assert.doesNotMatch(text, /Criteria not checked/);
+});
+
+test("the summary lists at most 25 accounts in the report and says how many there are", () => {
+  const many = { headers: ["company", "employees"], rows: Array.from({ length: 40 }, (unused, i) => ["Co " + i, i < 31 ? "" : "100"]) };
+  const mine = Object.assign({}, icp, { criteria: [icp.criteria[1]] });
+  const scored = Rules.scoreAll(mine, many);
+  const text = Report.buildSummary(scored, context({ icp: mine, table: many, lines: Rules.describeIcp(mine), missing: Rules.missingReport(scored) }));
+  assert.match(text, /\*\*The first 25 of 31 accounts with a criterion that could not be checked, best first\.\*\* The scored CSV lists every one\./);
+  assert.equal(text.split("\n").filter((line) => /\(blank cell\) \|$/.test(line)).length, 25);
+  assert.equal(Report.MISSING_TOP, 25);
+  // The download still has every one of them.
+  const rows = Report.buildCsvRows(scored, context({ icp: mine, table: many, missing: Rules.missingReport(scored) }));
+  assert.equal(rows.slice(1).filter((row) => row[8] === "employees is between 50 and 500 (blank cell)").length, 31);
+});
+
+test("the download gains one column that names the criteria not checked for each account, and why", () => {
+  const rows = Report.buildCsvRows(result, context({ missing }));
+  assert.deepEqual(rows[0].slice(8), ["ICP score", "ICP tier", "Criteria met", "Criteria not met", "Missing fields", "Notes", "Criteria not checked"]);
+  rows.forEach((row) => assert.equal(row.length, 15));
+  assert.equal(rows.slice(1).filter((row) => row[14] !== "").length, 15);
+  const line = rows.find((row) => row[0] === "Rumblebee Apps");
+  assert.equal(line[14], "employees is between 50 and 500 (unreadable value); tech used contains any of: Salesforce, HubSpot (blank cell); tech used contains any of: Spreadsheets only (blank cell)");
+  assert.equal(rows.find((row) => row[0] === "Yarrowgate Software")[14], "");
+  // It sits after the score columns and before the backtest and AI columns.
+  const Backtest = require("../backtest.js");
+  const backtest = Backtest.run(result, table, 7, ["won"], ["lost"], { tiers: Rules.TIERS, noScore: Rules.NO_SCORE });
+  const ai = [{ score: 70, reason: "r", angle: "a" }];
+  assert.deepEqual(Report.buildCsvRows(result, context({ missing, backtest, ai }))[0].slice(14), ["Criteria not checked", "Backtest outcome", "AI fit score", "AI reason", "AI opening angle"]);
+  // A file that already has a column of that name keeps its own, and the added one is numbered.
+  const own = { headers: ["company", "Criteria not checked"], rows: [["Alder Works", "mine"]] };
+  const mine = Object.assign({}, icp, { criteria: [icp.criteria[1]] });
+  const scored = Rules.scoreAll(mine, own);
+  const out = Report.buildCsvRows(scored, context({ icp: mine, table: own, missing: Rules.missingReport(scored) }));
+  assert.deepEqual(out[0].slice(-1), ["Criteria not checked (2)"]);
+  assert.deepEqual([out[1][1], out[1][8]], ["mine", "employees is between 50 and 500 (column not mapped)"]);
+});
+
+test("hostile text in a criterion or an account name is escaped in the report's Markdown and neutralized in its column", () => {
+  const small = { headers: ["=cmd|' /C calc'!A0", "<b>|x"], rows: [["<img src=x onerror=alert(1)>|[a](http://bad.example)", ""], ["=HYPERLINK(1)", "n/a"]] };
+  const mine = Object.assign({}, icp, {
+    criteria: [
+      { column: "<b>|x", op: "between", role: "score", weight: 1, min: 1, max: null, terms: [] },
+      { column: "=gone", op: "oneof", role: "score", weight: 1, min: null, max: null, terms: ["<script>|`x`", "=1+1"] },
+    ],
+  });
+  const scored = Rules.scoreAll(mine, small);
+  const report = Rules.missingReport(scored);
+  assert.deepEqual(report.criteria.map((row) => [row.nocolumn, row.blank, row.unreadable]), [[0, 1, 1], [2, 0, 0]]);
+  const text = Report.buildSummary(scored, context({ icp: mine, table: small, lines: Rules.describeIcp(mine), missing: report }));
+  const section = text.slice(text.indexOf("**Missing data by criterion**"), text.indexOf(Report.DISCLAIMER));
+  assert.doesNotMatch(section, /<img|<script|<b>|\]\(http:|`x`/);
+  const lines = section.split("\n").filter((line) => line.startsWith("|"));
+  lines.slice(0, 4).forEach((line) => assert.equal(line.split(/(?<!\\)\|/).length, 7, line));
+  lines.slice(4).forEach((line) => assert.equal(line.split(/(?<!\\)\|/).length, 4, line));
+  const back = Csv.parse(Csv.serialize(Report.buildCsvRows(scored, context({ icp: mine, table: small, missing: report }))));
+  [back.headers].concat(back.rows).forEach((row) => row.forEach((cell) => assert.doesNotMatch(cell, /^[=@\t\r]/, cell)));
+  assert.match(back.rows[0][back.headers.indexOf("Criteria not checked")], /^<b>\|x is at least 1 \(blank cell\); =gone is one of: <script>\|`x`, =1\+1 \(column not mapped\)$/);
+});
+
 test("a formula in an original cell, a column name, a criterion or a model's reply is neutralized in the file", () => {
   const small = { headers: ["=cmd()", "industry"], rows: [["=HYPERLINK(\"http://bad.example\")", "@SUM(A1)"], ["+1+1", "-x"]] };
   const mine = Object.assign(Rules.blankIcp(), { criteria: [{ column: "=cmd()", op: "notblank", role: "score", weight: 1, min: null, max: null, terms: [] }, { column: "industry", op: "oneof", role: "score", weight: 1, min: null, max: null, terms: ["=evil"] }] });

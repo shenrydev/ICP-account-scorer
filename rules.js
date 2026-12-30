@@ -31,6 +31,13 @@
   //   cap     the score cannot go above `cap`
   var MUST_MODES = ["notfit", "cap"];
 
+  // Why a criterion could not be checked for an account.
+  //   nocolumn    the file has no column for it
+  //   blank       the cell is blank
+  //   unreadable  the cell holds text where a number is needed
+  var MISSING_REASONS = ["nocolumn", "blank", "unreadable"];
+  var MISSING_REASON_LABELS = { nocolumn: "column not mapped", blank: "blank cell", unreadable: "unreadable value" };
+
   var TIERS = ["A", "B", "C", "Not a fit"];
   var NO_SCORE = "No score";
 
@@ -406,7 +413,10 @@
       var value = has && row[position] !== undefined && row[position] !== null ? String(row[position]) : "";
       var result = has ? evaluate(criterion, value) : { outcome: "missing", unreadable: false };
       var label = describe(criterion);
-      var detail = { index: index, label: label, column: criterion.column, role: criterion.role, weight: criterion.weight, outcome: result.outcome, unreadable: result.unreadable, value: value, counted: false };
+      // Why a criterion could not be checked: the file has no such column,
+      // the cell is blank, or the cell holds text where a number is needed.
+      var reason = result.outcome !== "missing" ? "" : !has ? "nocolumn" : result.unreadable ? "unreadable" : "blank";
+      var detail = { index: index, label: label, column: criterion.column, role: criterion.role, weight: criterion.weight, outcome: result.outcome, unreadable: result.unreadable, reason: reason, value: value, counted: false };
       details.push(detail);
 
       if (result.outcome === "missing" && missing.indexOf(criterion.column) === -1) missing.push(criterion.column);
@@ -533,6 +543,45 @@
     return { accounts: accounts, counts: counts, coverage: coverage, order: order, usable: usable, incomplete: incomplete, notFound: notFound, total: rows.length };
   }
 
+  // The missing data report. For each criterion in use: how many accounts
+  // could not be checked on it, split by why. For each account: which
+  // criteria could not be checked, and why. `result` is what scoreAll
+  // returns. It only counts what scoring already found, so the two can
+  // never disagree.
+  //   criteria  [{ index, label, column, role, nocolumn, blank, unreadable, missing, total }]
+  //   accounts  one list for each row: [{ index, label, reason, why, counted }]
+  //   affected  how many accounts have at least one entry
+  //   checks    how many account and criterion pairs could not be checked
+  function missingReport(result) {
+    var accounts = result && Array.isArray(result.accounts) ? result.accounts : [];
+    var criteria = [];
+    var slots = [];
+    var affected = 0;
+    var checks = 0;
+    var rows = accounts.map(function (account) {
+      var skipped = [];
+      account.details.forEach(function (detail) {
+        var at = slots.indexOf(detail.index);
+        if (at === -1) {
+          at = slots.length;
+          slots.push(detail.index);
+          criteria.push({ index: detail.index, label: detail.label, column: detail.column, role: detail.role, nocolumn: 0, blank: 0, unreadable: 0, missing: 0, total: accounts.length });
+        }
+        if (detail.outcome !== "missing" || MISSING_REASONS.indexOf(detail.reason) === -1) return;
+        criteria[at][detail.reason]++;
+        criteria[at].missing++;
+        checks++;
+        skipped.push({ index: detail.index, label: detail.label, reason: detail.reason, why: MISSING_REASON_LABELS[detail.reason], counted: detail.counted });
+      });
+      if (skipped.length > 0) affected++;
+      return skipped;
+    });
+    criteria.sort(function (a, b) {
+      return a.index - b.index;
+    });
+    return { criteria: criteria, accounts: rows, affected: affected, checks: checks, total: accounts.length };
+  }
+
   var api = {
     OPS: OPS,
     OP_LABELS: OP_LABELS,
@@ -540,6 +589,8 @@
     ROLE_LABELS: ROLE_LABELS,
     MISSING: MISSING,
     MUST_MODES: MUST_MODES,
+    MISSING_REASONS: MISSING_REASONS,
+    MISSING_REASON_LABELS: MISSING_REASON_LABELS,
     TIERS: TIERS,
     NO_SCORE: NO_SCORE,
     DEFAULT_TIERS: DEFAULT_TIERS,
@@ -565,6 +616,7 @@
     profileColumn: profileColumn,
     scoreAccount: scoreAccount,
     scoreAll: scoreAll,
+    missingReport: missingReport,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.IcpScorerRules = api;

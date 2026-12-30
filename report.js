@@ -16,6 +16,12 @@
   // The columns added to the right of the original ones in the download.
   var SCORE_HEADERS = ["ICP score", "ICP tier", "Criteria met", "Criteria not met", "Missing fields", "Notes"];
   var AI_HEADERS = ["AI fit score", "AI reason", "AI opening angle"];
+  // One more column, after those: the criteria that could not be checked
+  // for the account, each with why.
+  var MISSING_HEADER = "Criteria not checked";
+  // The most accounts the summary lists one by one in the missing data
+  // report. The download lists every account.
+  var MISSING_TOP = 25;
   // One more column when a backtest is on: what the outcome cell counted as.
   var BACKTEST_HEADER = "Backtest outcome";
 
@@ -113,7 +119,63 @@
     return out;
   }
 
-  // `context` holds { icp, table, nameIndex, lines, tiers, noScore, ai, backtest }.
+  // One account's entries from the missing data report as one line, such as
+  // "employees is between 50 and 500 (blank cell); country is one of: US (column not mapped)".
+  function missingText(entries) {
+    return (entries || [])
+      .map(function (entry) {
+        return entry.label + " (" + entry.why + ")";
+      })
+      .join("; ");
+  }
+
+  // The missing data report as Markdown: for each criterion how many
+  // accounts could not be checked on it and why, then the accounts it
+  // touches, best first. `missing` is what missingReport in rules.js returns.
+  function missingLines(result, context) {
+    var missing = context.missing;
+    var out = ["**Missing data by criterion**", ""];
+    if (missing.checks === 0) {
+      out.push("Every criterion could be checked for every account.", "");
+      return out;
+    }
+    out.push(
+      missing.affected + " of " + plural(missing.total, "account", "accounts") + " " + (missing.affected === 1 ? "has" : "have") +
+        " at least one criterion that could not be checked. " +
+        (context.icp.missing === "skip" ? "Each one is left out of that account's math." : "Each one counts as not met.") +
+        " A disqualifier that could not be checked does not disqualify.",
+      ""
+    );
+    out.push("| Criterion | Could not be checked | Column not mapped | Blank cell | Unreadable value |", "|---|---|---|---|---|");
+    missing.criteria.forEach(function (row) {
+      out.push(
+        "| " + esc(row.label, 400) + (row.role === "disqualify" ? " (disqualifier)" : "") + " | " + row.missing + " of " + row.total + " | " + row.nocolumn + " | " + row.blank + " | " + row.unreadable + " |"
+      );
+    });
+    out.push("");
+    var rows = result.order.filter(function (row) {
+      return missing.accounts[row] && missing.accounts[row].length > 0;
+    });
+    var listed = rows.slice(0, MISSING_TOP);
+    out.push(
+      rows.length > listed.length
+        ? "**The first " + listed.length + " of " + rows.length + " accounts with a criterion that could not be checked, best first.** The scored CSV lists every one."
+        : "**The " + plural(rows.length, "account", "accounts") + " with a criterion that could not be checked, best first**",
+      ""
+    );
+    out.push("| Account | Criteria not checked |", "|---|---|");
+    listed.forEach(function (row) {
+      var parts = missing.accounts[row].map(function (entry) {
+        return esc(entry.label, 400) + " (" + entry.why + ")";
+      });
+      out.push("| " + esc(accountName(context.table, context.nameIndex, row), 80) + " | " + parts.join("; ") + " |");
+    });
+    out.push("");
+    return out;
+  }
+
+  // `context` holds { icp, table, nameIndex, lines, tiers, noScore, ai, backtest, missing }.
+  //   missing  undefined, or what missingReport in rules.js returns
   //   backtest null, or what run in backtest.js returns
   //   lines    the profile in plain words, from describeIcp
   //   tiers    the tier names in order
@@ -167,6 +229,10 @@
       out.push("");
     }
 
+    if (context.missing && result.usable > 0) missingLines(result, context).forEach(function (line) {
+      out.push(line);
+    });
+
     if (context.backtest && context.backtest.ok) backtestLines(context.backtest).forEach(function (line) {
       out.push(line);
     });
@@ -211,7 +277,8 @@
   }
 
   // The rows of the download: every original column, then the score columns,
-  // then what the outcome counted as when a backtest is on, then the AI
+  // then the criteria that could not be checked when the missing data report
+  // is given, then what the outcome counted as when a backtest is on, then the AI
   // columns when at least one account has an AI result. Rows stay
   // in the order of the file, so the download lines up with the original.
   function buildCsvRows(result, context) {
@@ -220,7 +287,8 @@
       return Boolean(entry);
     });
     var backtest = context.backtest && context.backtest.ok ? context.backtest : null;
-    var rows = [addedHeaders(context.table.headers, SCORE_HEADERS.concat(backtest ? [BACKTEST_HEADER] : [], anyAi ? AI_HEADERS : []))];
+    var missing = context.missing ? context.missing : null;
+    var rows = [addedHeaders(context.table.headers, SCORE_HEADERS.concat(missing ? [MISSING_HEADER] : [], backtest ? [BACKTEST_HEADER] : [], anyAi ? AI_HEADERS : []))];
     context.table.rows.forEach(function (cells, row) {
       var account = result.accounts[row];
       var line = cells.concat([
@@ -231,6 +299,7 @@
         account.missing.join("; "),
         notes(account),
       ]);
+      if (missing) line.push(missingText(missing.accounts[row]));
       if (backtest) line.push(backtest.outcomes[row] === "won" ? "Won" : backtest.outcomes[row] === "lost" ? "Lost" : "Left out");
       if (anyAi) line = line.concat(ai[row] ? [ai[row].score, ai[row].reason, ai[row].angle] : ["", "", ""]);
       rows.push(line);
@@ -246,6 +315,9 @@
     SCORE_HEADERS: SCORE_HEADERS,
     AI_HEADERS: AI_HEADERS,
     BACKTEST_HEADER: BACKTEST_HEADER,
+    MISSING_HEADER: MISSING_HEADER,
+    MISSING_TOP: MISSING_TOP,
+    missingText: missingText,
     escapeMarkdown: escapeMarkdown,
     accountName: accountName,
     notes: notes,
