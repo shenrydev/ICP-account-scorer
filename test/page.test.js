@@ -1283,6 +1283,71 @@ test("a file whose outcome column is picked by hand keeps it unticked when a cri
   assert.equal(page.get("col-2").checked, true);
 });
 
+test("making a column the outcome column takes an open preview away, and the column is not sent", async () => {
+  const blockOf = (body) => {
+    const content = JSON.parse(body).messages[0].content;
+    return JSON.parse(content.slice(content.indexOf("<account_data>") + 15, content.indexOf("</account_data>")));
+  };
+  // Once with the columns left as the page ticked them, once after the user ticked by hand.
+  for (const byHand of [false, true]) {
+    const page = openPage("", () => anthropicOk(good));
+    page.paste("company,industry,result\nAlder Works,Software,Won\nBirch Labs,Retail,Lost\n");
+    page.click("add-criterion");
+    page.choose("c0-column", "result");
+    page.choose("c0-op", "notblank");
+    assert.equal(page.get("outcome-column").value, "2");
+    page.choose("outcome-column", "-1");
+    if (byHand) {
+      page.tick("col-2", false);
+      page.tick("col-2", true);
+    }
+    assert.equal(page.get("col-2").checked, true);
+    page.type("api-key", KEY);
+    page.click("ai-preview");
+    assert.equal(page.get("ai-preview-box").hidden, false);
+    assert.match(page.get("ai-preview-body").value, /result/);
+    assert.match(page.get("ai-preview-what").textContent, /result/);
+
+    page.choose("outcome-column", "2");
+    assert.equal(page.get("ai-preview-box").hidden, true, "by hand " + byHand);
+    assert.equal(page.get("ai-preview-body").value, "");
+    assert.equal(page.get("col-2").checked, false, "by hand " + byHand);
+    // Send does nothing without a fresh preview.
+    page.click("ai-send");
+    await page.settle();
+    assert.deepEqual(page.requests, []);
+    page.click("ai-preview");
+    assert.doesNotMatch(page.get("ai-preview-what").textContent, /result/);
+    assert.deepEqual(Object.keys(blockOf(page.get("ai-preview-body").value)), ["1. company"]);
+    page.click("ai-send");
+    await page.settle();
+    assert.equal(page.requests.length, 2);
+    page.requests.forEach((request) => {
+      assert.deepEqual(Object.keys(blockOf(request.init.body)), ["1. company"]);
+      assert.doesNotMatch(JSON.stringify(blockOf(request.init.body)), /Won|Lost/);
+    });
+    // Ticked again on purpose while it is the outcome column, it is sent, as before.
+    page.tick("col-2", true);
+    page.click("ai-preview");
+    assert.match(page.get("ai-preview-what").textContent, /result/);
+  }
+});
+
+test("moving the outcome column to another column keeps the other ticks the user made", () => {
+  const page = withExample();
+  page.tick("col-3", false);
+  assert.equal(page.get("col-6").checked, true);
+  page.choose("outcome-column", "6");
+  assert.equal(page.get("col-6").checked, false);
+  assert.equal(page.get("col-3").checked, false);
+  assert.equal(page.get("col-1").checked, true);
+  // The old outcome column was never ticked, and turning the backtest off ticks nothing by itself.
+  assert.equal(page.get("col-7").checked, false);
+  page.choose("outcome-column", "-1");
+  assert.equal(page.get("col-6").checked, false);
+  assert.equal(page.get("col-7").checked, false);
+});
+
 // ---- The profile file ----
 
 test("Save profile hands over one file with a fixed name that holds the profile and nothing else", () => {

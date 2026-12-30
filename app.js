@@ -1227,6 +1227,17 @@
 
   byId("outcome-column").addEventListener("change", function () {
     setOutcomeColumn(Number(byId("outcome-column").value));
+    // A column that has just become the outcome column is not sent because of
+    // a tick made before it was one. The tick is taken off, and it is sent
+    // only if the user ticks it again. A preview made before the change is
+    // taken away with it, so Send cannot carry what the preview showed.
+    if (aiColumnsTouched && outcomeIndex !== -1) {
+      aiColumns = aiColumns.filter(function (position) {
+        return position !== outcomeIndex;
+      });
+      renderAiColumns();
+    }
+    invalidatePreview();
     renderOutcome();
     recompute();
   });
