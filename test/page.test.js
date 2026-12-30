@@ -852,10 +852,11 @@ test("a hostile reply from a model lands as plain text, and is neutralized in th
   page.click("save-csv");
   const back = Csv.parse(page.downloads[0].text);
   const line = back.rows.find((cells) => cells[0] === "Yarrowgate Software");
-  assert.deepEqual(back.headers.slice(14), ["Backtest outcome", "AI fit score", "AI reason", "AI opening angle"]);
-  assert.equal(line[14], "Won");
-  assert.equal(line[15], "100");
-  assert.equal(line[17], "'=cmd|' /C calc'!A0");
+  assert.deepEqual(back.headers.slice(14), ["Criteria not checked", "Backtest outcome", "AI fit score", "AI reason", "AI opening angle"]);
+  assert.equal(line[14], "");
+  assert.equal(line[15], "Won");
+  assert.equal(line[16], "100");
+  assert.equal(line[18], "'=cmd|' /C calc'!A0");
   page.click("copy-summary");
   assert.doesNotMatch(page.copied[0], /<img/);
 });
@@ -1137,11 +1138,12 @@ test("the summary and the download carry the backtest when it is on", () => {
   assert.match(page.copied[0], /\| A \| 9 \| 8 \| 6 \| 2 \| 75% \|/);
   page.click("save-csv");
   const back = Csv.parse(page.downloads[0].text);
-  assert.equal(back.headers[14], "Backtest outcome");
-  assert.equal(back.headers.length, 15);
-  assert.equal(back.rows.filter((row) => row[14] === "Won").length, 16);
-  assert.equal(back.rows.filter((row) => row[14] === "Lost").length, 31);
-  assert.equal(back.rows.filter((row) => row[14] === "Left out").length, 13);
+  assert.equal(back.headers[14], "Criteria not checked");
+  assert.equal(back.headers[15], "Backtest outcome");
+  assert.equal(back.headers.length, 16);
+  assert.equal(back.rows.filter((row) => row[15] === "Won").length, 16);
+  assert.equal(back.rows.filter((row) => row[15] === "Lost").length, 31);
+  assert.equal(back.rows.filter((row) => row[15] === "Left out").length, 13);
 });
 
 test("a file with no outcome column has no backtest until a column is picked", () => {
@@ -1499,4 +1501,239 @@ test("Clear everything clears a profile file message", () => {
   page.click("clear");
   assert.equal(page.get("profile-error").hidden, true);
   assert.equal(page.get("profile-error").textContent, "");
+});
+
+// ---- The missing data report ----
+
+test("the example's missing data table has a line for each criterion with the counts by reason", () => {
+  const page = withExample();
+  assert.equal(page.get("missing-wrap").hidden, false);
+  assert.equal(
+    page.get("missing-note").textContent,
+    '15 of 60 accounts have at least one criterion that could not be checked. Each one counts as not met. "Why" under an account names which criteria and the reason, and the download has them in the column "Criteria not checked".'
+  );
+  assert.deepEqual(
+    page.get("missing-rows").children.map((row) => row.children.map((cell) => cell.textContent)),
+    [
+      ["industry is one of: Software, Fintech", "0 of 60", "0", "0", "0"],
+      ["employees is between 50 and 500", "7 of 60", "0", "6", "1"],
+      ["country is one of: United States, Canada, United Kingdom", "3 of 60", "0", "3", "0"],
+      ["tech used contains any of: Salesforce, HubSpot", "3 of 60", "0", "3", "0"],
+      ["last funding year is at least 2022", "5 of 60", "0", "5", "0"],
+      ["annual revenue band is not blank", "0 of 60", "0", "0", "0"],
+      ["tech used contains any of: Spreadsheets only (disqualifier)", "3 of 60", "0", "3", "0"],
+    ]
+  );
+  // The headings of the table name the three reasons.
+  assert.match(html.replace(/\s+/g, " "), /<th scope="col">Could not be checked<\/th> <th scope="col">Column not mapped<\/th> <th scope="col">Blank cell<\/th> <th scope="col">Unreadable value<\/th>/);
+});
+
+test("the missing data note follows the setting, and the table goes away when nothing is missing", () => {
+  const page = withExample();
+  page.choose("missing", "skip");
+  assert.match(page.get("missing-note").textContent, /could not be checked\. Each one is left out of that account's math\./);
+  const full = openPage();
+  full.paste("company,industry\nAlder Works,Software\nBirch Labs,Retail\n");
+  full.click("add-criterion");
+  full.type("c0-terms", "Software");
+  assert.equal(full.get("missing-note").textContent, "Every criterion could be checked for every account.");
+  assert.equal(full.get("missing-wrap").hidden, true);
+  assert.equal(full.get("missing-rows").children.length, 1);
+});
+
+test("a criterion on a column the file does not have is counted as not mapped, and Why says so", () => {
+  const page = openPage("#" + Share.encode(EXAMPLE));
+  page.paste("company,industry,employees\nAlder Works,Software,about 90\nBirch Labs,,120\n");
+  const rows = page.get("missing-rows").children.map((row) => row.children.map((cell) => cell.textContent));
+  assert.deepEqual(rows[0], ["industry is one of: Software, Fintech", "1 of 2", "0", "1", "0"]);
+  assert.deepEqual(rows[1], ["employees is between 50 and 500", "1 of 2", "0", "0", "1"]);
+  assert.deepEqual(rows[2], ["country is one of: United States, Canada, United Kingdom", "2 of 2", "2", "0", "0"]);
+  assert.deepEqual(rows[6], ["tech used contains any of: Spreadsheets only (disqualifier)", "2 of 2", "2", "0", "0"]);
+  assert.match(page.get("missing-note").textContent, /^2 of 2 accounts have/);
+  const why = page.rows().map((row) => row.children[0].children[1].children[1].children.map((item) => item.textContent));
+  const alder = why.find((lines) => lines.some((line) => /about 90/.test(line)));
+  assert.ok(alder.includes('Not a number, counted as not met: employees is between 50 and 500. Value: "about 90". Weight 3.'));
+  assert.ok(alder.includes("No column in this file, counted as not met: country is one of: United States, Canada, United Kingdom. Weight 2."));
+  assert.ok(alder.includes("No column in this file, so it cannot disqualify: tech used contains any of: Spreadsheets only."));
+  const birch = why.find((lines) => lines !== alder);
+  assert.ok(birch.includes("Blank cell, counted as not met: industry is one of: Software, Fintech. Weight 3."));
+});
+
+test("the copied summary and the download carry the missing data report", () => {
+  const page = withExample();
+  page.click("copy-summary");
+  assert.match(page.copied[0], /\*\*Missing data by criterion\*\*\n\n15 of 60 accounts have at least one criterion that could not be checked\./);
+  assert.match(page.copied[0], /\| employees is between 50 and 500 \| 7 of 60 \| 0 \| 6 \| 1 \|/);
+  assert.match(page.copied[0], /\| Rumblebee Apps \| employees is between 50 and 500 \(unreadable value\); /);
+  // It sits between the data coverage and the backtest.
+  const at = ["**Data coverage**", "**Missing data by criterion**", "**Backtest against"].map((words) => page.copied[0].indexOf(words));
+  assert.ok(at[0] > 0 && at[0] < at[1] && at[1] < at[2]);
+  page.click("save-csv");
+  const back = Csv.parse(page.downloads[0].text);
+  const column = back.headers.indexOf("Criteria not checked");
+  assert.equal(column, 14);
+  assert.equal(back.rows.filter((row) => row[column] !== "").length, 15);
+  assert.equal(back.rows.find((row) => row[0] === "Larkhollow Pay")[column], "last funding year is at least 2022 (blank cell)");
+  assert.equal(page.downloads[0].text.split("\r\n").length, 61);
+});
+
+test("hostile text in a criterion lands as plain text in the missing data table", () => {
+  const page = openPage();
+  page.paste('company,"<img src=x onerror=alert(1)>"\nAlder Works,\nBirch Labs,=cmd\n');
+  page.click("add-criterion");
+  page.choose("c0-op", "between");
+  page.type("c0-min", "1");
+  const cells = page.get("missing-rows").children[0].children;
+  assert.deepEqual(cells.map((cell) => cell.textContent), ["<img src=x onerror=alert(1)> is at least 1", "2 of 2", "0", "1", "1"]);
+  cells.forEach((cell) => assert.equal(cell.children.length, 0));
+  page.made.forEach((node) => {
+    assert.ok(!["img", "script", "iframe"].includes(node.tagName));
+    Object.keys(node.attributes).forEach((name) => assert.ok(!/onerror/.test(node.attributes[name])));
+  });
+});
+
+test("Clear everything empties the missing data report and the suggestion", () => {
+  const page = withExample();
+  page.click("clear");
+  assert.equal(page.get("results-body").hidden, true);
+  assert.equal(page.get("suggest").hidden, true);
+  page.click("copy-summary");
+  assert.deepEqual(page.copied, []);
+});
+
+// ---- Suggested weights ----
+
+const suggestRows = (page) => page.get("suggest-rows").children.map((row) => row.children.map((cell) => cell.textContent));
+const weights = (page) => [0, 1, 2, 3, 4, 5].map((i) => page.get("c" + i + "-weight").value);
+
+test("the example offers suggested weights beside the weights in use, with the arithmetic, and applies nothing", () => {
+  const page = withExample();
+  assert.equal(page.get("suggest").hidden, false);
+  assert.equal(page.get("suggest-body").hidden, false);
+  assert.equal(page.get("suggest-accept").disabled, false);
+  assert.equal(page.get("suggest-message").textContent, "A proposal for 4 weights, worked out from your own outcomes. It is not applied until you press the button.");
+  assert.deepEqual(suggestRows(page), [
+    ["industry is one of: Software, Fintech (must have)", "3", "3 (no change)", "Won 12 of 25 when met and 4 of 22 when not met. 48% - 18.2% = 29.8. 29.8 / 29.8 x 3 = 3."],
+    ["employees is between 50 and 500", "3", "2.8", "Won 14 of 35 when met and 1 of 8 when not met. 40% - 12.5% = 27.5. 27.5 / 29.8 x 3 = 2.8."],
+    ["country is one of: United States, Canada, United Kingdom", "2", "2.4", "Won 12 of 28 when met and 3 of 16 when not met. 42.9% - 18.8% = 24.1. 24.1 / 29.8 x 3 = 2.4."],
+    ["tech used contains any of: Salesforce, HubSpot", "2", "2.6", "Won 12 of 26 when met and 4 of 20 when not met. 46.2% - 20% = 26.2. 26.2 / 29.8 x 3 = 2.6."],
+    ["last funding year is at least 2022", "1", "0", "Won 4 of 14 when met and 11 of 30 when not met. 28.6% - 36.7% = -8.1. Not above 0, so 0."],
+    ["annual revenue band is not blank", "1", "1 (kept)", "Won 16 of 44 when met and 0 of 3 when not met. Kept. Too small to read: 3 accounts did not meet it, fewer than 5."],
+  ]);
+  assert.match(page.get("suggest-warning").textContent, /^Read this first\. These weights come from the same 47 accounts the backtest counts \(16 won and 31 lost\)\. Fitting weights to accounts and then testing on those same accounts flatters the result/);
+  assert.match(page.get("suggest-warning").textContent, /The smallest group compared has 8 accounts/);
+  assert.match(html, /<p class="help warn" id="suggest-warning"><\/p>/);
+  assert.match(page.get("suggest-rule").textContent, /^The rule: .* Here the largest gap is 29\.8 points and the largest weight in use is 3\.$/);
+  // Nothing was applied: the weights and the scores are the example's own.
+  assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+  assert.equal(page.get("headline").textContent, "9 of 60");
+  assert.deepEqual(page.requests, []);
+});
+
+test("the suggested weights are applied only when the button is pressed, and then the scores and the backtest use them", () => {
+  const page = withExample();
+  page.click("ai-preview");
+  assert.equal(page.get("ai-preview-box").hidden, false);
+  page.click("suggest-accept");
+  assert.deepEqual(weights(page), ["3", "2.8", "2.4", "2.6", "0", "1"]);
+  assert.equal(page.get("suggest-status").textContent, "4 weights changed. The scores and the backtest now use them. You can still edit any weight in step 2.");
+  assert.equal(page.get("results-note").textContent, "60 accounts scored against 7 criteria: 9 A, 7 B, 10 C, 34 Not a fit.");
+  assert.match(page.get("backtest-verdict").textContent, /^Tier A won 7 of 9 \(78%\)\./);
+  // The profile text changed, so a preview made before needs making again.
+  assert.equal(page.get("ai-preview-box").hidden, true);
+  // Now the weights match, and the button has nothing left to do.
+  assert.equal(page.get("suggest-message").textContent, "The weights in use already match what this rule suggests.");
+  assert.equal(page.get("suggest-accept").disabled, true);
+  assert.deepEqual(suggestRows(page).map((row) => row[2]), ["3 (no change)", "2.8 (no change)", "2.4 (no change)", "2.6 (no change)", "0 (no change)", "1 (kept)"]);
+  page.click("suggest-accept");
+  assert.deepEqual(weights(page), ["3", "2.8", "2.4", "2.6", "0", "1"]);
+  // The link and the profile file carry the new weights like any typed ones.
+  page.click("copy-link");
+  const opened = openPage("#" + page.copied[0].split("#")[1]);
+  assert.deepEqual(weights(opened), ["3", "2.8", "2.4", "2.6", "0", "1"]);
+  page.click("save-profile");
+  assert.deepEqual(Profile.fromText(page.downloads[0].text, Rules.normalizeIcp).icp.criteria.map((criterion) => criterion.weight), [3, 2.8, 2.4, 2.6, 0, 1, 0]);
+  assert.deepEqual(page.requests, []);
+});
+
+test("typing a weight by hand moves the proposal with it", () => {
+  const page = withExample();
+  page.type("c0-weight", "10");
+  assert.deepEqual(suggestRows(page).map((row) => [row[1], row[2]]), [["10", "10 (no change)"], ["3", "9.2"], ["2", "8.1"], ["2", "8.8"], ["1", "0"], ["1", "1 (kept)"]]);
+  assert.deepEqual(weights(page), ["10", "3", "2", "2", "1", "1"]);
+});
+
+test("a file with too few outcomes gets no suggestion, with the counts and the minimum stated", () => {
+  const page = openPage();
+  const lines = ["company,fit,outcome"];
+  for (let i = 0; i < 29; i++) lines.push("Co " + i + "," + (i < 12 ? "yes" : "no") + "," + (i < 10 ? "Won" : "Lost"));
+  page.paste(lines.join("\n") + "\n");
+  page.click("add-criterion");
+  page.type("c0-terms", "yes");
+  assert.equal(page.get("backtest").hidden, false);
+  assert.equal(page.get("suggest").hidden, false);
+  assert.equal(page.get("suggest-body").hidden, true);
+  assert.equal(page.get("suggest-accept").disabled, true);
+  assert.equal(
+    page.get("suggest-message").textContent,
+    "No weights are suggested from this file. A suggestion needs at least 30 accounts with an outcome, with at least 5 won and 5 lost. This file has 29 with an outcome: 10 won and 19 lost."
+  );
+  assert.equal(page.get("suggest-rows").children.length, 0);
+  // Pressing the button anyway changes nothing.
+  page.get("suggest-accept").fire("click");
+  assert.equal(page.get("c0-weight").value, "1");
+});
+
+test("with no backtest there is no suggestion, and it comes back with the backtest", () => {
+  const page = withExample();
+  page.choose("outcome-column", "-1");
+  assert.equal(page.get("suggest").hidden, true);
+  page.get("suggest-accept").fire("click");
+  assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+  page.choose("outcome-column", "7");
+  assert.equal(page.get("suggest").hidden, false);
+  // With no value counted as won, there is nothing to count and nothing to suggest.
+  page.choose("outcome-value-1", "skip");
+  assert.equal(page.get("suggest").hidden, true);
+});
+
+test("a criterion that checks the outcome column keeps its weight in the proposal", () => {
+  const page = withExample();
+  page.choose("c5-column", "outcome");
+  page.choose("c5-op", "oneof");
+  page.type("c5-terms", "Won");
+  const row = suggestRows(page)[5];
+  assert.deepEqual([row[1], row[2]], ["1", "1 (kept)"]);
+  assert.match(row[3], /Kept\. It checks the outcome column itself, so its gap says nothing\.$/);
+  page.click("suggest-accept");
+  assert.equal(page.get("c5-weight").value, "1");
+});
+
+test("hostile text in a criterion lands as plain text in the proposal", () => {
+  const page = openPage();
+  const lines = ['company,"<img src=x onerror=alert(1)>",outcome'];
+  for (let i = 0; i < 40; i++) lines.push("Co " + i + "," + (i % 2 ? "yes" : "no") + "," + (i % 4 === 1 || i % 8 === 3 ? "Won" : "Lost"));
+  page.paste(lines.join("\n") + "\n");
+  page.click("add-criterion");
+  page.choose("c0-op", "oneof");
+  page.type("c0-terms", "yes, <script>alert(2)</script>");
+  assert.equal(page.get("suggest-body").hidden, false);
+  const cells = page.get("suggest-rows").children[0].children;
+  assert.equal(cells[0].textContent, "<img src=x onerror=alert(1)> is one of: yes, <script>alert(2)</script>");
+  cells.forEach((cell) => assert.equal(cell.children.length, 0));
+  page.made.forEach((node) => assert.ok(!["img", "script", "iframe"].includes(node.tagName)));
+});
+
+test("the key is nowhere in the proposal, and accepting it sends nothing", async () => {
+  const page = withExample();
+  page.type("api-key", KEY);
+  page.click("suggest-accept");
+  await page.settle();
+  assert.deepEqual(page.requests, []);
+  assert.ok(!page.everything().includes("sk-test"));
+  page.click("copy-summary");
+  page.click("save-csv");
+  page.click("save-profile");
+  page.click("copy-link");
+  [page.copied.join("\n"), page.downloads.map((file) => file.text).join("\n")].forEach((text) => assert.ok(!text.includes("sk-test")));
 });

@@ -385,6 +385,7 @@ test("the example's suggestion: each gap, the arithmetic, and the weight it lead
     ]
   );
   assert.equal(out.rows[5].note, "Kept. Too small to read: 3 accounts did not meet it, fewer than 5.");
+  assert.deepEqual([out.rows[0].counts, out.rows[5].counts], ["Won 12 of 25 when met and 4 of 22 when not met", "Won 16 of 44 when met and 0 of 3 when not met"]);
   // The disqualifier has no weight and is not listed.
   assert.ok(out.rows.every((row) => row.role !== "disqualify"));
   assert.equal(out.rule, Backtest.SUGGEST_RULE);

@@ -318,6 +318,42 @@ test("the backtest reads the accounts and the scores, and is given no key and no
   assert.doesNotMatch(read("backtest.js"), /apiKey|\bkey\b/i);
 });
 
+test("the suggested weights are worked out from the counts and the weights alone, and only the button applies them", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Backtest\.suggestWeights\(/g).length, 1);
+  const call = app.slice(app.indexOf("function runSuggestion()"), app.indexOf("function recompute()"));
+  assert.match(call, /return Backtest\.suggestWeights\(\s*backtest,\s*icp\.criteria\.map\(function \(criterion\) \{\s*return criterion\.weight;\s*\}\),\s*\{ circular: circular \}\s*\);/);
+  assert.doesNotMatch(call, /Key|aiResults|Net\.|Ai\./);
+  // A weight is set in two places: the weight field as it is typed in, and the accept button.
+  assert.deepEqual(app.match(/\.weight\b\s*=[^=][^;]*;/g), [".weight = Number(weight.value);", ".weight = row.suggested;"]);
+  assert.doesNotMatch(app, /\["weight"\]|Object\.assign\(/);
+  const accept = app.slice(app.indexOf("function acceptSuggestion()"), app.indexOf("function anyAi()"));
+  assert.match(accept, /criterion\.weight = row\.suggested;/);
+  assert.equal(app.match(/acceptSuggestion/g).length, 2);
+  assert.match(app, /byId\("suggest-accept"\)\.addEventListener\("click", acceptSuggestion\);/);
+  // The file that does the arithmetic has no way out and nothing random in it.
+  const code = read("backtest.js");
+  assert.doesNotMatch(code, /apiKey|\bkey\b|Math\.random|\bDate\b/i);
+  for (const name of ["net.js", "ai.js"]) assert.doesNotMatch(read(name), /suggestWeights|Backtest/, name);
+});
+
+test("the page states the rule, the floor and the warning for suggested weights in fixed words", () => {
+  const flat = html.replace(/\s+/g, " ");
+  const Backtest = require("../backtest.js");
+  assert.match(flat, /worked out in the page with no model/);
+  assert.match(flat, new RegExp("It needs at least " + Backtest.SUGGEST_MIN + " accounts with an outcome, with at least " + Backtest.SUGGEST_MIN_SIDE + " won and " + Backtest.SUGGEST_MIN_SIDE + " lost, and nothing changes unless you press the button\\."));
+  assert.match(flat, /Suggested weights are fitted to the same accounts the backtest counts, which flatters the backtest\./);
+  assert.match(Backtest.SUGGEST_RULE, new RegExp("fewer than " + Backtest.MIN_GROUP + " accounts on either side keeps its weight"));
+  for (const text of [flat, Backtest.SUGGEST_RULE]) assert.doesNotMatch(text, /statistically|significant|proven|optimal weights|machine learning/i);
+});
+
+test("the missing data report is built from the scores alone", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Rules\.missingReport\(/g).length, 1);
+  assert.match(app, /missing = result === null \? null : Rules\.missingReport\(result\);/);
+  assert.equal(Rules.missingReport.length, 1);
+});
+
 test("the page says what a profile file holds and that the backtest proves nothing", () => {
   const flat = html.replace(/\s+/g, " ");
   assert.match(flat, /A profile file holds the profile only: its name, its description, the criteria and the settings\. It never holds your accounts or a key\./);
@@ -513,7 +549,7 @@ test("every control on the page has a label, and every button has words on it", 
   ]);
   ids.forEach((id) => assert.match(html, new RegExp(`<label for="${id}"`), `${id} has no label`));
   const buttons = [...html.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)];
-  assert.equal(buttons.length, 14);
+  assert.equal(buttons.length, 15);
   buttons.forEach((m) => {
     assert.ok(m[1].trim().length > 3, m[0]);
     assert.match(m[0], /type="button"/);

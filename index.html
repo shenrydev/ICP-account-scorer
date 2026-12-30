@@ -221,6 +221,23 @@
             </table>
           </div>
 
+          <h3 id="missing-title">Missing data by criterion</h3>
+          <p class="help" id="missing-note"></p>
+          <div class="table-wrap" id="missing-wrap" tabindex="0" role="region" aria-labelledby="missing-title">
+            <table id="missing-table" class="backtest" aria-labelledby="missing-title">
+              <thead>
+                <tr>
+                  <th scope="col" class="wrap">Criterion</th>
+                  <th scope="col">Could not be checked</th>
+                  <th scope="col">Column not mapped</th>
+                  <th scope="col">Blank cell</th>
+                  <th scope="col">Unreadable value</th>
+                </tr>
+              </thead>
+              <tbody id="missing-rows"></tbody>
+            </table>
+          </div>
+
           <div id="backtest" hidden>
             <h3 id="backtest-title">Backtest: the tiers against what happened</h3>
             <p class="body" id="backtest-headline"></p>
@@ -260,6 +277,32 @@
               </div>
             </div>
             <p class="help" id="backtest-note"></p>
+          </div>
+
+          <div id="suggest" hidden>
+            <h3 id="suggest-title">Suggested weights from this backtest</h3>
+            <p class="body" id="suggest-message"></p>
+            <div id="suggest-body">
+              <p class="help warn" id="suggest-warning"></p>
+              <p class="help" id="suggest-rule"></p>
+              <div class="table-wrap" id="suggest-wrap" tabindex="0" role="region" aria-labelledby="suggest-title">
+                <table id="suggest-table" class="backtest" aria-labelledby="suggest-title">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="wrap">Criterion</th>
+                      <th scope="col">Weight now</th>
+                      <th scope="col">Suggested weight</th>
+                      <th scope="col" class="wrap">The arithmetic</th>
+                    </tr>
+                  </thead>
+                  <tbody id="suggest-rows"></tbody>
+                </table>
+              </div>
+              <div class="actions no-print">
+                <button type="button" id="suggest-accept" class="button">Use the suggested weights</button>
+                <span id="suggest-status" class="help" role="status"></span>
+              </div>
+            </div>
           </div>
 
           <h3 id="accounts-title">Every account</h3>
@@ -413,6 +456,19 @@
             fewer than 5 accounts that have an outcome is marked as too small to read.
           </li>
           <li>
+            <strong>Suggested weights.</strong> Optional, after a backtest, and worked out in the
+            page with no model. For each scored criterion, the gap is its win rate when met minus
+            its win rate when not met. The largest gap gets the largest weight you use now, and the
+            others follow in proportion. A gap that is not above 0 gets 0, and a criterion with a
+            group under 5 keeps its weight. It needs at least 30 accounts with an outcome, with at
+            least 5 won and 5 lost, and nothing changes unless you press the button.
+          </li>
+          <li>
+            <strong>Missing data.</strong> For each criterion, the page counts the accounts it
+            could not check and why: the file has no column for it, the cell is blank, or the cell
+            holds text where a number is needed.
+          </li>
+          <li>
             <strong>AI score.</strong> Written by the model you chose from the columns you sent. It
             is checked to be a whole number from 0 to 100 and is never mixed into the rules score.
           </li>
@@ -429,6 +485,10 @@
           <li>
             The backtest counts what happened in one file. It makes no claim that a gap is real or
             that the profile caused it, and small groups move a lot with one account.
+          </li>
+          <li>
+            Suggested weights are fitted to the same accounts the backtest counts, which flatters
+            the backtest. Check them against accounts that were not used before you rely on them.
           </li>
           <li>AI mode sends at most 50 accounts in one run, a few at a time, and costs whatever your provider charges.</li>
           <li>A model can be wrong, can be steered by text in a cell, and may answer differently each time.</li>

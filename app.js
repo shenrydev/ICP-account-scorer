@@ -38,6 +38,10 @@
   var outcomeValues = null;
   var outcomeSides = [];
   var backtest = null;
+  // The missing data report for the loaded file, from Rules.missingReport.
+  var missing = null;
+  // The weights the backtest suggests, from Backtest.suggestWeights.
+  var suggestion = null;
 
   // The AI mode. `aiResults` and `aiNotes` hold one entry for each row.
   var aiResults = [];
@@ -486,7 +490,7 @@
   // ---- Results ----------------------------------------------------------
 
   function context() {
-    return { icp: icp, table: table, nameIndex: nameIndex, lines: Rules.describeIcp(icp), tiers: Rules.TIERS, noScore: Rules.NO_SCORE, ai: aiResults, backtest: backtest };
+    return { icp: icp, table: table, nameIndex: nameIndex, lines: Rules.describeIcp(icp), tiers: Rules.TIERS, noScore: Rules.NO_SCORE, ai: aiResults, backtest: backtest, missing: missing };
   }
 
   // Counts the win rate by tier and by criterion, when a column is picked.
@@ -498,9 +502,28 @@
     return Backtest.run(result, table, outcomeIndex, outcomeList("won"), outcomeList("lost"), { tiers: Rules.TIERS, noScore: Rules.NO_SCORE, circular: circular });
   }
 
+  // The weights the backtest's counts suggest, by a rule the page states.
+  // Pure arithmetic on the counts and the weights in use: nothing is sent.
+  function runSuggestion() {
+    if (backtest === null || !backtest.ok || backtest.decided === 0) return null;
+    var circular = [];
+    icp.criteria.forEach(function (criterion, index) {
+      if (Rules.incompleteReason(criterion) === "" && Rules.matchHeader(table.headers, criterion.column) === outcomeIndex) circular.push(index);
+    });
+    return Backtest.suggestWeights(
+      backtest,
+      icp.criteria.map(function (criterion) {
+        return criterion.weight;
+      }),
+      { circular: circular }
+    );
+  }
+
   function recompute() {
     result = table === null ? null : Rules.scoreAll(icp, table);
+    missing = result === null ? null : Rules.missingReport(result);
     backtest = runBacktest();
+    suggestion = runSuggestion();
     if (!aiColumnsTouched) renderAiColumns();
     renderResults();
     updatePlanNote();
@@ -566,6 +589,23 @@
     });
   }
 
+  // For each criterion, how many accounts could not be checked on it and why.
+  function renderMissing() {
+    var body = byId("missing-rows");
+    empty(body);
+    byId("missing-wrap").hidden = missing.checks === 0;
+    byId("missing-note").textContent =
+      missing.checks === 0
+        ? "Every criterion could be checked for every account."
+        : missing.affected + " of " + plural(missing.total, "account", "accounts") + " " + (missing.affected === 1 ? "has" : "have") +
+          " at least one criterion that could not be checked. " +
+          (icp.missing === "skip" ? "Each one is left out of that account's math." : "Each one counts as not met.") +
+          " \"Why\" under an account names which criteria and the reason, and the download has them in the column \"" + Report.MISSING_HEADER + "\".";
+    missing.criteria.forEach(function (row) {
+      addRow(body, [row.label + (row.role === "disqualify" ? " (disqualifier)" : ""), row.missing + " of " + row.total, String(row.nocolumn), String(row.blank), String(row.unreadable)], "", "wrap");
+    });
+  }
+
   function renderBacktest() {
     var box = byId("backtest");
     box.hidden = backtest === null;
@@ -594,6 +634,56 @@
       addRow(criteriaBody, [row.label + (row.role === "disqualify" ? " (disqualifier)" : ""), row.metText, row.notMetText, row.gapText, row.note], "wrap", "wrap");
     });
     byId("backtest-note").textContent = backtest.note;
+  }
+
+  // The proposal beside the weights in use, with the arithmetic for each.
+  // It is only ever a proposal: the profile changes when the button is pressed.
+  function renderSuggestion() {
+    var box = byId("suggest");
+    var body = byId("suggest-rows");
+    empty(body);
+    box.hidden = suggestion === null;
+    if (suggestion === null) return;
+    byId("suggest-body").hidden = !suggestion.ok;
+    byId("suggest-accept").disabled = !suggestion.ok || suggestion.changes === 0;
+    if (!suggestion.ok) {
+      byId("suggest-message").textContent = suggestion.message;
+      return;
+    }
+    byId("suggest-message").textContent =
+      suggestion.changes === 0
+        ? "The weights in use already match what this rule suggests."
+        : "A proposal for " + plural(suggestion.changes, "weight", "weights") + ", worked out from your own outcomes. It is not applied until you press the button.";
+    byId("suggest-warning").textContent = suggestion.warning;
+    byId("suggest-rule").textContent = suggestion.rule + " Here the largest gap is " + suggestion.top + " points and the largest weight in use is " + suggestion.scale + ".";
+    suggestion.rows.forEach(function (row) {
+      addRow(
+        body,
+        [
+          row.label + (row.role === "must" ? " (must have)" : ""),
+          String(row.current),
+          row.kind === "compared" ? String(row.suggested) + (row.changed ? "" : " (no change)") : String(row.suggested) + " (kept)",
+          row.counts + ". " + (row.kind === "compared" ? row.math + "." : row.note),
+        ],
+        "wrap",
+        "wrap"
+      );
+    });
+  }
+
+  // Puts the suggested weights into the profile. Only this, on a press of
+  // the button, ever changes a weight the user did not type.
+  function acceptSuggestion() {
+    if (suggestion === null || !suggestion.ok || suggestion.changes === 0) return;
+    var count = 0;
+    suggestion.rows.forEach(function (row) {
+      var criterion = icp.criteria[row.index];
+      if (!criterion || !row.changed || !validWeight(String(row.suggested))) return;
+      criterion.weight = row.suggested;
+      count++;
+    });
+    changed(true);
+    setStatus("suggest-status", plural(count, "weight", "weights") + " changed. The scores and the backtest now use them. You can still edit any weight in step 2.");
   }
 
   function anyAi() {
@@ -633,10 +723,10 @@
   // One line of an account's breakdown, in plain words.
   function detailText(detail) {
     var word;
-    if (detail.role === "disqualify") word = detail.outcome === "met" ? "Disqualifies" : detail.outcome === "missing" ? "Missing, so it cannot disqualify" : "Does not disqualify";
+    if (detail.role === "disqualify") word = detail.outcome === "met" ? "Disqualifies" : detail.outcome === "missing" ? (detail.reason === "nocolumn" ? "No column in this file" : detail.unreadable ? "Not a number" : "Blank cell") + ", so it cannot disqualify" : "Does not disqualify";
     else if (detail.outcome === "met") word = "Met";
     else if (detail.outcome === "notmet") word = detail.role === "must" ? "Must-have not met" : "Not met";
-    else word = (detail.unreadable ? "Not a number" : "Missing") + (detail.counted ? ", counted as not met" : ", left out");
+    else word = (detail.reason === "nocolumn" ? "No column in this file" : detail.unreadable ? "Not a number" : "Blank cell") + (detail.counted ? ", counted as not met" : ", left out");
     var text = word + ": " + detail.label + ".";
     if (detail.value.trim() !== "") text += " Value: \"" + cut(detail.value.replace(/\s+/g, " ").trim(), 80) + "\".";
     if (detail.role !== "disqualify") text += " Weight " + detail.weight + ".";
@@ -764,6 +854,7 @@
     hideError("link-error");
     if (!any) {
       byId("backtest").hidden = true;
+      byId("suggest").hidden = true;
       byId("results-empty").textContent =
         table === null
           ? "Load accounts and add a criterion to see scores. There is nothing to show yet."
@@ -781,7 +872,9 @@
     byId("results-note").textContent = note;
     renderTiers();
     renderCoverage();
+    renderMissing();
     renderBacktest();
+    renderSuggestion();
     renderAccounts();
   }
 
@@ -1243,6 +1336,7 @@
   });
 
   byId("add-criterion").addEventListener("click", addCriterion);
+  byId("suggest-accept").addEventListener("click", acceptSuggestion);
 
   byId("save-profile").addEventListener("click", saveProfile);
 

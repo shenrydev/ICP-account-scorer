@@ -321,6 +321,8 @@
       var current = weights[row.index];
       if (typeof current !== "number" || !isFinite(current) || current < 0) return;
       var entry = { index: row.index, label: row.label, role: row.role, current: current, suggested: current, changed: false, kind: "kept", gap: null, metText: row.metText, notMetText: row.notMetText, math: "", note: "" };
+      // The counts behind the two win rates, so the arithmetic starts from them.
+      entry.counts = "Won " + row.met.won + " of " + row.met.decided + " when met and " + row.notMet.won + " of " + row.notMet.decided + " when not met";
       if (circular.indexOf(row.index) !== -1) entry.note = "Kept. It checks the outcome column itself, so its gap says nothing.";
       else if (row.met.small || row.notMet.small) {
         entry.note =
