@@ -188,13 +188,17 @@
   // `result` is what scoreAll in rules.js returns. `index` is the position
   // of the outcome column in `table`. `won` and `lost` are lists of folded
   // values. `options.tiers` and `options.noScore` name the tiers in order.
+  // `options.rows` is optional: a list with true for each row to count.
   // Returns { ok: false, message } when there is nothing to count yet.
   function run(result, table, index, won, lost, options) {
     var tierNames = options.tiers.concat([options.noScore]);
     if (!table || index < 0 || index >= table.headers.length) return { ok: false, message: "Pick the column that says won or lost." };
     if (won.length === 0 || lost.length === 0) return { ok: false, message: "Pick at least one value that counts as won and one that counts as lost." };
 
-    var out = { ok: true, column: table.headers[index], minGroup: MIN_GROUP, total: table.rows.length, won: 0, lost: 0, decided: 0, blank: 0, other: 0, rate: null, circular: Boolean(options.circular) };
+    // `options.rows`, when given, holds true for each row that takes part.
+    // A row that does not is in no count at all, as if it were not in the file.
+    var mask = Array.isArray(options.rows) ? options.rows : null;
+    var out = { ok: true, column: table.headers[index], minGroup: MIN_GROUP, total: 0, won: 0, lost: 0, decided: 0, blank: 0, other: 0, rate: null, circular: Boolean(options.circular) };
     var tiers = tierNames.map(function (name) {
       var entry = group();
       entry.tier = name;
@@ -207,6 +211,11 @@
     var outcomes = [];
 
     table.rows.forEach(function (cells, row) {
+      if (mask !== null && mask[row] !== true) {
+        outcomes.push("");
+        return;
+      }
+      out.total++;
       var account = result.accounts[row];
       var side = classify(cells[index], won, lost);
       var tier = tiers[tierNames.indexOf(account.tier)];
@@ -390,12 +399,265 @@
     };
   }
 
+  // ---- The holdout check ------------------------------------------------
+  //
+  // The accounts with an outcome are split into a fit part and a test part
+  // by a rule that gives the same split every time for the same file, the
+  // same share and the same seed. The suggested weights are worked out on
+  // the fit part alone, and the tiers they give are then counted on the
+  // test part, which had no say in them. Nothing here is random in the
+  // sense of changing from one run to the next, and nothing is sent.
+  //
+  // The rule: the won accounts, in the order of the file, are shuffled by a
+  // small fixed number generator started from the seed. The lost accounts
+  // are shuffled after them by the same generator. The first share of each
+  // list goes to the test part, rounded to the nearest account, and the
+  // rest to the fit part. Splitting won and lost apart keeps about the same
+  // win rate in both parts.
+  var HOLDOUT = { share: 30, minShare: 10, maxShare: 50, seed: 1, maxSeed: 999999, minTest: 2 * MIN_GROUP };
+  var HOLDOUT_RULE =
+    "The split: the won accounts, in the order of the file, are shuffled by a fixed rule started from the seed, then the lost accounts by the same rule. " +
+    "The first share of each goes to the test part, rounded to the nearest account, and the rest to the fit part. The same file, share and seed always give the same split. " +
+    "Accounts with no outcome are in neither part.";
+  var HOLDOUT_SHOWS =
+    "What this shows: how tiers built with weights from the fit part did on accounts those weights were not worked out from. The fitting itself cannot flatter the test part's numbers.";
+  var HOLDOUT_LIMITS = [
+    "The test part is small. Read each count next to its rate, and treat a group under " + MIN_GROUP + " as too small to read.",
+    "Another seed gives another split and can give another answer. Try a few. If you keep the seed that looks best, you have fitted to the test part too.",
+    "Both parts come from one file: the same period, the same team and the same choice of which accounts to work. It is not a check on accounts from anywhere else.",
+    "The criteria and the cut-offs were chosen with every account in view, the test part included. Only the weights were kept away from it.",
+    "It counts what happened. It does not say a gap is real, or that the profile caused it.",
+  ];
+
+  // A whole number in a range from typed text or a number, or null.
+  function wholeIn(value, low, high) {
+    var text = typeof value === "number" ? String(value) : typeof value === "string" ? value.trim() : "";
+    if (!/^\d{1,9}$/.test(text)) return null;
+    var number = Number(text);
+    return number >= low && number <= high ? number : null;
+  }
+
+  function cleanShare(value) {
+    return wholeIn(value, HOLDOUT.minShare, HOLDOUT.maxShare);
+  }
+
+  function cleanSeed(value) {
+    return wholeIn(value, 0, HOLDOUT.maxSeed);
+  }
+
+  // A small fixed number generator (the one known as mulberry32). The same
+  // seed always gives the same run of numbers from 0 up to, not including, 1.
+  function generator(seed) {
+    var state = seed >>> 0;
+    return function () {
+      state = (state + 0x6d2b79f5) >>> 0;
+      var t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function shuffle(list, next) {
+    for (var i = list.length - 1; i > 0; i--) {
+      var j = Math.floor(next() * (i + 1));
+      var kept = list[i];
+      list[i] = list[j];
+      list[j] = kept;
+    }
+    return list;
+  }
+
+  // `outcomes` holds "won", "lost" or "" for each row, as run returns it.
+  // Returns { parts, fit, test }: for each row "fit", "test" or "", and the
+  // counts of each part. `share` is the whole percent that goes to the test.
+  function split(outcomes, share, seed) {
+    var next = generator(seed);
+    var parts = outcomes.map(function () {
+      return "";
+    });
+    var counts = { fit: { won: 0, lost: 0, decided: 0 }, test: { won: 0, lost: 0, decided: 0 } };
+    ["won", "lost"].forEach(function (side) {
+      var rows = [];
+      outcomes.forEach(function (outcome, row) {
+        if (outcome === side) rows.push(row);
+      });
+      shuffle(rows, next);
+      var held = Math.round((rows.length * share) / 100);
+      rows.forEach(function (row, at) {
+        var part = at < held ? "test" : "fit";
+        parts[row] = part;
+        counts[part][side]++;
+        counts[part].decided++;
+      });
+    });
+    return { parts: parts, fit: counts.fit, test: counts.test };
+  }
+
+  function partText(counts) {
+    return plural(counts.decided, "account", "accounts") + " (" + counts.won + " won and " + counts.lost + " lost)";
+  }
+
+  // `input` holds
+  //   result, table, index, won, lost, options   as for run
+  //   weights    the weight in use for each criterion, by position
+  //   circular   positions of criteria that check the outcome column
+  //   share      whole percent held back for the test part
+  //   seed       whole number that starts the split
+  //   rescore    function (weights) that returns the scores with those
+  //              weights, in the shape scoreAll in rules.js returns
+  // Returns { ok: false, message } when either part is too small, or when
+  // the fit part gives no weights. Otherwise the split, the weights fitted
+  // on the fit part, and for each tier four groups side by side: the test
+  // part and every account with an outcome, each with the weights in use
+  // and with fitted weights. The last of the four is the same-accounts
+  // figure: weights fitted on every account and counted on those same ones.
+  function holdout(input) {
+    var full = run(input.result, input.table, input.index, input.won, input.lost, input.options);
+    if (!full.ok) return { ok: false, message: full.message };
+    var share = cleanShare(input.share);
+    var seed = cleanSeed(input.seed);
+    if (share === null) return { ok: false, invalid: true, message: "The share held back must be a whole number from " + HOLDOUT.minShare + " to " + HOLDOUT.maxShare + "." };
+    if (seed === null) return { ok: false, invalid: true, message: "The seed must be a whole number from 0 to " + HOLDOUT.maxSeed + "." };
+    var parts = split(full.outcomes, share, seed);
+    var splitText =
+      "With " + share + "% held back and seed " + seed + ", the fit part is " + partText(parts.fit) + " and the test part is " + partText(parts.test) + ".";
+    if (
+      parts.fit.decided < SUGGEST_MIN || parts.fit.won < SUGGEST_MIN_SIDE || parts.fit.lost < SUGGEST_MIN_SIDE ||
+      parts.test.decided < HOLDOUT.minTest || parts.test.won < MIN_GROUP || parts.test.lost < MIN_GROUP
+    ) {
+      return {
+        ok: false,
+        message:
+          "No holdout check on this file. The fit part needs at least " + SUGGEST_MIN + " accounts with an outcome, with at least " + SUGGEST_MIN_SIDE + " won and " + SUGGEST_MIN_SIDE +
+          " lost. The test part needs at least " + HOLDOUT.minTest + ", with at least " + MIN_GROUP + " won and " + MIN_GROUP + " lost. " + splitText,
+      };
+    }
+    function mask(name) {
+      return parts.parts.map(function (part) {
+        return part === name;
+      });
+    }
+    function sub(result, rows) {
+      return run(result, input.table, input.index, input.won, input.lost, { tiers: input.options.tiers, noScore: input.options.noScore, circular: input.options.circular, rows: rows });
+    }
+    function weightsFrom(suggestion) {
+      var list = input.weights.slice();
+      suggestion.rows.forEach(function (row) {
+        list[row.index] = row.suggested;
+      });
+      return list;
+    }
+    var fitted = suggestWeights(sub(input.result, mask("fit")), input.weights, { circular: input.circular });
+    if (!fitted.ok) return { ok: false, message: "No holdout check: the fit part alone gives no weights. " + splitText + " On the fit part: " + fitted.message };
+
+    var testNow = sub(input.result, mask("test"));
+    var testFitted = sub(input.rescore(weightsFrom(fitted)), mask("test"));
+    var same = suggestWeights(full, input.weights, { circular: input.circular });
+    var allFitted = same.ok ? run(input.rescore(weightsFrom(same)), input.table, input.index, input.won, input.lost, input.options) : null;
+
+    function tierOf(backtest, name) {
+      var found = null;
+      if (backtest) backtest.tiers.forEach(function (entry) {
+        if (entry.tier === name) found = entry;
+      });
+      return found;
+    }
+    function cell(entry) {
+      if (!entry || entry.decided === 0) return "None";
+      return groupText(entry) + (entry.small ? ", too small to read" : "");
+    }
+    var tiers = input.options.tiers.concat([input.options.noScore]).map(function (name) {
+      var groups = [tierOf(testNow, name), tierOf(testFitted, name), tierOf(full, name), tierOf(allFitted, name)];
+      return {
+        tier: name,
+        used: groups.some(Boolean),
+        testNow: cell(groups[0]),
+        testFitted: cell(groups[1]),
+        allNow: cell(groups[2]),
+        allFitted: allFitted === null ? "No weights suggested" : cell(groups[3]),
+        groups: groups,
+      };
+    }).filter(function (row) {
+      return row.used;
+    });
+
+    var sameBy = {};
+    if (same.ok) same.rows.forEach(function (row) {
+      sameBy[row.index] = row;
+    });
+    var weights = fitted.rows.map(function (row) {
+      return {
+        index: row.index,
+        label: row.label,
+        role: row.role,
+        current: row.current,
+        suggested: row.suggested,
+        changed: row.changed,
+        kind: row.kind,
+        all: sameBy[row.index] ? sameBy[row.index].suggested : null,
+        allKind: sameBy[row.index] ? sameBy[row.index].kind : "",
+        math: row.counts + ". " + (row.kind === "compared" ? row.math + "." : row.note),
+      };
+    });
+
+    // Tier A on the test part, before and after, in plain words.
+    var top = tiers[0].groups;
+    var verdict;
+    if (!top[0] || !top[1] || top[0].small || top[1].small) {
+      verdict =
+        "In the test part, tier A has " + plural(top[0] ? top[0].decided : 0, "account", "accounts") + " with an outcome with the weights in use and " +
+        (top[1] ? top[1].decided : 0) + " with the fitted weights. A group under " + MIN_GROUP + " is too small to read, so this split says nothing either way about tier A.";
+    } else {
+      verdict =
+        "In the test part, tier A won " + groupText(top[0]) + " with the weights in use and " + groupText(top[1]) + " with the weights fitted on the fit part. " +
+        (top[1].rate > top[0].rate
+          ? "That is higher with the fitted weights, on accounts they were not fitted to."
+          : top[1].rate < top[0].rate
+            ? "That is lower with the fitted weights, on accounts they were not fitted to."
+            : "That is the same rate either way.") +
+        " One account moves the smaller of those two groups by about " + Math.round(100 / Math.min(top[0].decided, top[1].decided)) + " points.";
+    }
+    if (allFitted !== null && top[2] && top[3] && top[2].decided > 0 && top[3].decided > 0)
+      verdict +=
+        " The same-accounts figure, for comparison: with weights fitted on all " + full.decided + " accounts and counted on those same accounts, tier A goes from " +
+        groupText(top[2]) + " to " + groupText(top[3]) + ". That figure is flattered by the fitting. The test part's is not.";
+
+    return {
+      ok: true,
+      share: share,
+      seed: seed,
+      parts: parts.parts,
+      fit: parts.fit,
+      test: parts.test,
+      splitText: splitText,
+      tiers: tiers,
+      weights: weights,
+      rows: fitted.rows,
+      changes: fitted.changes,
+      top: fitted.top,
+      scale: fitted.scale,
+      verdict: verdict,
+      rule: HOLDOUT_RULE,
+      shows: HOLDOUT_SHOWS,
+      limits: HOLDOUT_LIMITS.slice(),
+    };
+  }
+
   var api = {
     MIN_GROUP: MIN_GROUP,
     SUGGEST_MIN: SUGGEST_MIN,
     SUGGEST_MIN_SIDE: SUGGEST_MIN_SIDE,
     SUGGEST_RULE: SUGGEST_RULE,
     suggestWeights: suggestWeights,
+    HOLDOUT: HOLDOUT,
+    HOLDOUT_RULE: HOLDOUT_RULE,
+    HOLDOUT_SHOWS: HOLDOUT_SHOWS,
+    HOLDOUT_LIMITS: HOLDOUT_LIMITS,
+    cleanShare: cleanShare,
+    cleanSeed: cleanSeed,
+    split: split,
+    holdout: holdout,
     MAX_VALUES: MAX_VALUES,
     SIDES: SIDES,
     SIDE_LABELS: SIDE_LABELS,

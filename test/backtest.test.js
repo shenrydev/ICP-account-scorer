@@ -547,3 +547,261 @@ test("the suggestion is worked out in the backtest file, with no page, no reques
   assert.doesNotMatch(source, /\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|\bdocument\b|\bwindow\b|Math\.random|Date\b/);
   assert.equal(Backtest.suggestWeights.length, 3);
 });
+
+// ---- The holdout check ----
+
+const WEIGHTS = icp.criteria.map((criterion) => criterion.weight);
+const rescore = (weights) => Rules.scoreAll(Rules.withWeights(icp, weights), table);
+const hold = (over) =>
+  Backtest.holdout(Object.assign({ result, table, index: 7, won: ["won"], lost: ["lost"], options: Object.assign({ circular: false }, OPTIONS), weights: WEIGHTS, circular: [], share: 30, seed: 1, rescore }, over));
+
+// A larger made-up file: `count` accounts, two criteria, outcomes that lean
+// toward the accounts that meet the first one. Nothing in it is random.
+function bigFile(count) {
+  const rows = [];
+  for (let i = 0; i < count; i++) {
+    const a = i % 2 === 0;
+    const b = i % 3 === 0;
+    const won = a ? i % 4 !== 1 && i % 5 !== 0 : i % 7 === 0;
+    rows.push(["Co " + i, a ? "yes" : "no", b ? "yes" : "no", won ? "Won" : "Lost"]);
+  }
+  const big = { headers: ["company", "a", "b", "outcome"], rows };
+  const mine = Object.assign(Rules.blankIcp(), {
+    criteria: [
+      { column: "a", op: "oneof", role: "score", weight: 1, min: null, max: null, terms: ["yes"] },
+      { column: "b", op: "oneof", role: "score", weight: 3, min: null, max: null, terms: ["yes"] },
+    ],
+  });
+  const scored = Rules.scoreAll(mine, big);
+  return {
+    result: scored, table: big, index: 3, won: ["won"], lost: ["lost"], options: Object.assign({ circular: false }, OPTIONS), weights: [1, 3], circular: [], share: 30, seed: 1,
+    rescore: (weights) => Rules.scoreAll(Rules.withWeights(mine, weights), big),
+  };
+}
+
+test("a split puts every account with an outcome in exactly one part, and the rest in neither", () => {
+  const out = Backtest.split(example.outcomes, 30, 1);
+  assert.equal(out.parts.length, 60);
+  out.parts.forEach((part, row) => assert.equal(part === "", example.outcomes[row] === "", "row " + row));
+  assert.deepEqual(out.fit, { won: 11, lost: 22, decided: 33 });
+  assert.deepEqual(out.test, { won: 5, lost: 9, decided: 14 });
+  assert.equal(out.parts.filter((part) => part === "fit").length, 33);
+  assert.equal(out.parts.filter((part) => part === "test").length, 14);
+});
+
+test("the same outcomes, share and seed always give the same split, and another seed gives another", () => {
+  const first = Backtest.split(example.outcomes, 30, 1);
+  for (let i = 0; i < 5; i++) assert.deepEqual(Backtest.split(example.outcomes.slice(), 30, 1), first);
+  assert.notDeepEqual(Backtest.split(example.outcomes, 30, 2).parts, first.parts);
+  // The seed changes which accounts, never how many.
+  for (const seed of [0, 2, 3, 77, 999999]) {
+    const other = Backtest.split(example.outcomes, 30, seed);
+    assert.deepEqual([other.fit, other.test], [first.fit, first.test]);
+  }
+  // This exact split is pinned, so a change to the rule cannot pass unseen.
+  // f is the fit part, t the test part, and - an account with no outcome, in the order of the file.
+  assert.equal(first.parts.map((part) => (part === "" ? "-" : part[0])).join(""), "tfffffft-tfftffftt-fff-f-fffftf-ttff--fff--ftt--tfftftff-ff-");
+});
+
+test("the share is taken from the won and the lost apart, each rounded to the nearest account", () => {
+  for (const share of [10, 20, 25, 33, 40, 50]) {
+    const out = Backtest.split(example.outcomes, share, 5);
+    assert.equal(out.test.won, Math.round((16 * share) / 100));
+    assert.equal(out.test.lost, Math.round((31 * share) / 100));
+    assert.equal(out.fit.won + out.test.won, 16);
+    assert.equal(out.fit.lost + out.test.lost, 31);
+  }
+  assert.deepEqual(Backtest.split([], 30, 1), { parts: [], fit: { won: 0, lost: 0, decided: 0 }, test: { won: 0, lost: 0, decided: 0 } });
+  assert.deepEqual(Backtest.split(["", "won", ""], 50, 1).parts.filter(Boolean).length, 1);
+});
+
+test("the split has nothing random in it: no clock and no random call", () => {
+  const code = fs.readFileSync(path.join(__dirname, "..", "backtest.js"), "utf8");
+  assert.doesNotMatch(code, /Math\.random|\bDate\b|performance\.now|crypto/);
+  assert.match(code, /function generator\(seed\)/);
+});
+
+test("the share and the seed must be whole numbers in range, typed or not", () => {
+  assert.deepEqual(["30", " 10 ", 50, "50"].map(Backtest.cleanShare), [30, 10, 50, 50]);
+  for (const bad of ["", "9", "51", "30.5", "-30", "3e1", "0x1e", "thirty", null, undefined, NaN, Infinity, {}, [], "__proto__", "30; drop", "9".repeat(20)]) assert.equal(Backtest.cleanShare(bad), null, String(bad));
+  assert.deepEqual(["0", "1", 999999, " 42 "].map(Backtest.cleanSeed), [0, 1, 999999, 42]);
+  for (const bad of ["", "-1", "1000000", "1.5", "abc", null, undefined, NaN, "1e3", "<b>1</b>"]) assert.equal(Backtest.cleanSeed(bad), null, String(bad));
+  const badShare = hold({ share: "9" });
+  assert.deepEqual([badShare.ok, badShare.invalid, badShare.message], [false, true, "The share held back must be a whole number from 10 to 50."]);
+  const badSeed = hold({ seed: "<script>" });
+  assert.deepEqual([badSeed.ok, badSeed.invalid, badSeed.message], [false, true, "The seed must be a whole number from 0 to 999999."]);
+});
+
+test("the example's holdout check at the default share and seed gives these parts, weights and tiers", () => {
+  const out = hold();
+  assert.equal(out.ok, true);
+  assert.equal(out.splitText, "With 30% held back and seed 1, the fit part is 33 accounts (11 won and 22 lost) and the test part is 14 accounts (5 won and 9 lost).");
+  assert.deepEqual(out.weights.map((row) => [row.current, row.all, row.suggested, row.kind]), [
+    [3, 3, 3, "compared"], [3, 2.8, 1.5, "compared"], [2, 2.4, 2.9, "compared"], [2, 2.6, 1.4, "compared"], [1, 0, 0, "compared"], [1, 1, 1, "kept"],
+  ]);
+  assert.equal(out.weights[1].math, "Won 9 of 24 when met and 1 of 6 when not met. 37.5% - 16.7% = 20.8. 20.8 / 40.4 x 3 = 1.5.");
+  assert.deepEqual(out.tiers.map((row) => [row.tier, row.testNow, row.testFitted, row.allNow, row.allFitted]), [
+    ["A", "2 of 4 (50%), too small to read", "2 of 3 (67%), too small to read", "6 of 8 (75%)", "7 of 9 (78%)"],
+    ["B", "None", "0 of 3 (0%), too small to read", "4 of 7 (57%)", "3 of 5 (60%)"],
+    ["C", "1 of 3 (33%), too small to read", "1 of 1 (100%), too small to read", "2 of 7 (29%)", "2 of 8 (25%)"],
+    ["Not a fit", "2 of 7 (29%)", "2 of 7 (29%)", "4 of 25 (16%)", "4 of 25 (16%)"],
+  ]);
+  assert.equal(out.changes, 4);
+});
+
+test("when tier A in the test part is under the floor, the check says it shows nothing either way, and still gives the same-accounts figure", () => {
+  const out = hold();
+  assert.equal(
+    out.verdict,
+    "In the test part, tier A has 4 accounts with an outcome with the weights in use and 3 with the fitted weights. A group under 5 is too small to read, so this split says nothing either way about tier A. " +
+      "The same-accounts figure, for comparison: with weights fitted on all 47 accounts and counted on those same accounts, tier A goes from 6 of 8 (75%) to 7 of 9 (78%). That figure is flattered by the fitting. The test part's is not."
+  );
+});
+
+test("the weights of the holdout come from the fit part alone", () => {
+  const out = hold();
+  const mask = out.parts.map((part) => part === "fit");
+  const fitOnly = Backtest.run(result, table, 7, ["won"], ["lost"], Object.assign({ rows: mask }, OPTIONS));
+  assert.equal(fitOnly.decided, 33);
+  const alone = Backtest.suggestWeights(fitOnly, WEIGHTS, { circular: [] });
+  assert.deepEqual(out.rows.map((row) => row.suggested), alone.rows.map((row) => row.suggested));
+  // The same weights come out of a file that holds the fit part's rows and no others.
+  const kept = { headers: table.headers, rows: table.rows.filter((cells, row) => mask[row]) };
+  const small = Backtest.suggestWeights(Backtest.run(Rules.scoreAll(icp, kept), kept, 7, ["won"], ["lost"], OPTIONS), WEIGHTS, { circular: [] });
+  assert.deepEqual(out.rows.map((row) => row.suggested), small.rows.map((row) => row.suggested));
+  // Turning every test account's outcome around changes no fitted weight.
+  const turned = { headers: table.headers, rows: table.rows.map((cells, row) => (out.parts[row] === "test" ? cells.slice(0, 7).concat([cells[7] === "Won" ? "Lost" : "Won"]) : cells)) };
+  const again = Backtest.suggestWeights(Backtest.run(Rules.scoreAll(icp, turned), turned, 7, ["won"], ["lost"], Object.assign({ rows: mask }, OPTIONS)), WEIGHTS, { circular: [] });
+  assert.deepEqual(again.rows.map((row) => row.suggested), out.rows.map((row) => row.suggested));
+});
+
+test("the test part's counts are the counts of a file that holds the test part's rows and no others", () => {
+  const out = hold();
+  const mask = out.parts.map((part) => part === "test");
+  const kept = { headers: table.headers, rows: table.rows.filter((cells, row) => mask[row]) };
+  const fitted = Rules.withWeights(icp, WEIGHTS.map((weight, index) => { const row = out.rows.find((entry) => entry.index === index); return row ? row.suggested : weight; }));
+  const now = Backtest.run(Rules.scoreAll(icp, kept), kept, 7, ["won"], ["lost"], OPTIONS);
+  const after = Backtest.run(Rules.scoreAll(fitted, kept), kept, 7, ["won"], ["lost"], OPTIONS);
+  out.tiers.forEach((row, at) => {
+    assert.deepEqual([row.groups[0].won, row.groups[0].decided], [now.tiers[at].won, now.tiers[at].decided]);
+    assert.deepEqual([row.groups[1].won, row.groups[1].decided], [after.tiers[at].won, after.tiers[at].decided]);
+  });
+  assert.equal(now.decided, 14);
+});
+
+test("a run limited to some rows counts those rows and no others, and a run with no limit is unchanged", () => {
+  const all = table.rows.map(() => true);
+  assert.deepEqual(run(["won"], ["lost"], { rows: all }), example);
+  const none = run(["won"], ["lost"], { rows: table.rows.map(() => false) });
+  assert.deepEqual([none.total, none.decided, none.blank, none.other], [0, 0, 0, 0]);
+  const half = run(["won"], ["lost"], { rows: table.rows.map((cells, row) => row < 30) });
+  assert.equal(half.total, 30);
+  assert.equal(half.tiers.reduce((sum, entry) => sum + entry.accounts, 0), 30);
+  assert.equal(half.outcomes.length, 60);
+  half.outcomes.slice(30).forEach((outcome) => assert.equal(outcome, ""));
+  // Anything but true leaves a row out.
+  assert.equal(run(["won"], ["lost"], { rows: table.rows.map(() => 1) }).total, 0);
+  assert.equal(run(["won"], ["lost"], { rows: "all" }).total, 60);
+});
+
+test("the check is refused when the test part is too small, with the floors and the counts stated", () => {
+  const out = hold({ share: 10 });
+  assert.equal(out.ok, false);
+  assert.equal(out.invalid, undefined);
+  assert.equal(
+    out.message,
+    "No holdout check on this file. The fit part needs at least 30 accounts with an outcome, with at least 5 won and 5 lost. The test part needs at least 10, with at least 5 won and 5 lost. " +
+      "With 10% held back and seed 1, the fit part is 42 accounts (14 won and 28 lost) and the test part is 5 accounts (2 won and 3 lost)."
+  );
+});
+
+test("the check is refused when the fit part is too small, with the floors and the counts stated", () => {
+  const out = hold({ share: 40 });
+  assert.equal(out.ok, false);
+  assert.match(out.message, /^No holdout check on this file\. /);
+  assert.match(out.message, /the fit part is 29 accounts \(10 won and 19 lost\) and the test part is 18 accounts \(6 won and 12 lost\)\.$/);
+  assert.equal(hold({ share: 50 }).ok, false);
+});
+
+test("the floors are the suggestion's own for the fit part, and twice the small-group floor for the test part", () => {
+  assert.deepEqual(Backtest.HOLDOUT, { share: 30, minShare: 10, maxShare: 50, seed: 1, maxSeed: 999999, minTest: 2 * Backtest.MIN_GROUP });
+  // 43 with an outcome at 30%: 30 in the fit part and 13 in the test part is just enough.
+  const just = bigFile(43);
+  const out = Backtest.holdout(just);
+  assert.ok(out.ok || /No holdout check/.test(out.message));
+  // No file is let through with a part under a floor, whatever the share and seed.
+  for (const count of [20, 30, 40, 43, 50, 60, 80]) {
+    for (const share of [10, 20, 30, 40, 50]) {
+      for (const seed of [0, 1, 2]) {
+        const input = Object.assign(bigFile(count), { share, seed });
+        const got = Backtest.holdout(input);
+        if (!got.ok) continue;
+        assert.ok(got.fit.decided >= Backtest.SUGGEST_MIN && got.fit.won >= Backtest.SUGGEST_MIN_SIDE && got.fit.lost >= Backtest.SUGGEST_MIN_SIDE, `${count} ${share} ${seed}`);
+        assert.ok(got.test.decided >= Backtest.HOLDOUT.minTest && got.test.won >= Backtest.MIN_GROUP && got.test.lost >= Backtest.MIN_GROUP, `${count} ${share} ${seed}`);
+      }
+    }
+  }
+});
+
+test("with enough accounts the check sets tier A on the test part before and after, with the counts and how far one account moves it", () => {
+  const out = Backtest.holdout(bigFile(400));
+  assert.equal(out.ok, true);
+  assert.equal(out.fit.decided + out.test.decided, 400);
+  assert.equal(out.test.decided, Math.round((out.fit.won + out.test.won) * 0.3) + Math.round((out.fit.lost + out.test.lost) * 0.3));
+  assert.match(out.verdict, /^In the test part, tier A won \d+ of \d+ \(\d+%\) with the weights in use and \d+ of \d+ \(\d+%\) with the weights fitted on the fit part\. That is (higher with the fitted weights, on accounts they were not fitted to|lower with the fitted weights, on accounts they were not fitted to|the same rate either way)\. One account moves the smaller of those two groups by about \d+ points?\./);
+  assert.match(out.verdict, /The same-accounts figure, for comparison: with weights fitted on all 400 accounts and counted on those same accounts, tier A goes from /);
+  // The words follow the two rates.
+  const top = out.tiers[0].groups;
+  const word = top[1].rate > top[0].rate ? "higher" : top[1].rate < top[0].rate ? "lower" : "the same rate";
+  assert.ok(out.verdict.includes("That is " + word));
+  // The weight that mattered less in the made-up outcomes comes out lower.
+  assert.ok(out.weights[1].suggested < out.weights[0].suggested);
+});
+
+test("the check is refused when the fit part gives no weights, and says what the fit part lacked", () => {
+  // Every account meets both criteria, so nothing can be compared.
+  const input = bigFile(100);
+  input.table.rows.forEach((cells) => { cells[1] = "yes"; cells[2] = "yes"; });
+  input.result = input.rescore([1, 3]);
+  const out = Backtest.holdout(input);
+  assert.equal(out.ok, false);
+  assert.match(out.message, /^No holdout check: the fit part alone gives no weights\. With 30% held back and seed 1, the fit part is \d+ accounts \(\d+ won and \d+ lost\) and the test part is \d+ accounts \(\d+ won and \d+ lost\)\. On the fit part: No weights are suggested\./);
+});
+
+test("with no backtest there is no holdout check", () => {
+  assert.deepEqual(hold({ index: -1 }), { ok: false, message: "Pick the column that says won or lost." });
+  assert.deepEqual(hold({ won: [] }), { ok: false, message: "Pick at least one value that counts as won and one that counts as lost." });
+});
+
+test("a criterion that checks the outcome column keeps its weight in the holdout too", () => {
+  const out = hold({ circular: [1] });
+  assert.equal(out.weights[1].kind, "kept");
+  assert.equal(out.weights[1].suggested, 3);
+  assert.match(out.weights[1].math, /Kept\. It checks the outcome column itself/);
+});
+
+test("the holdout check changes nothing it was given", () => {
+  const weights = WEIGHTS.slice();
+  const before = JSON.stringify([result, table, weights, icp]);
+  hold({ weights });
+  assert.equal(JSON.stringify([result, table, weights, icp]), before);
+});
+
+test("the check says in plain words what it shows and what it does not, and claims no proof", () => {
+  const out = hold();
+  assert.equal(out.rule, Backtest.HOLDOUT_RULE);
+  assert.match(out.rule, /The same file, share and seed always give the same split\./);
+  assert.match(out.shows, /^What this shows: how tiers built with weights from the fit part did on accounts those weights were not worked out from\./);
+  assert.equal(out.limits.length, 5);
+  assert.match(out.limits[0], /^The test part is small\./);
+  assert.match(out.limits[1], /If you keep the seed that looks best, you have fitted to the test part too\./);
+  assert.match(out.limits[2], /It is not a check on accounts from anywhere else\./);
+  assert.match(out.limits[3], /Only the weights were kept away from it\./);
+  assert.match(out.limits[4], /It does not say a gap is real, or that the profile caused it\./);
+  for (const text of [out.rule, out.shows, out.verdict, out.limits.join(" "), Backtest.holdout(bigFile(400)).verdict]) {
+    assert.doesNotMatch(text, /statistically|significant|proven|proves|validated|out of sample accuracy|machine learning|guarantee/i);
+  }
+  // The list handed out is a copy, so nothing can edit the fixed words.
+  out.limits.push("x");
+  assert.equal(Backtest.HOLDOUT_LIMITS.length, 5);
+});
