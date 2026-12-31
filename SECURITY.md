@@ -17,6 +17,9 @@ Nothing leaves your browser.
 - A download is built by the page and handed to your browser to save on your device. It happens only when you press the download button, and it makes no request.
 - The backtest is counting done in the page, on the accounts and the scores already there. It makes no request, and it is not part of anything AI mode sends.
 - The suggested weights are arithmetic done in the page on the backtest's counts and the weights in use. No model is involved, it makes no request, and it is not part of anything AI mode sends. A weight changes only when you press "Use the suggested weights".
+- The holdout check is arithmetic done in the page on the scores, the outcomes and the weights in use. The split is made by a fixed rule started from the seed you set, with no clock and no random source. No model is involved, it makes no request, and it is not part of anything AI mode sends. Its weights go into the profile only when you press "Use the weights fitted on the fit part".
+- "Move up a tier" is arithmetic done in the page on the profile and each account's own checks. No model is involved and it makes no request.
+- "Changes since an earlier run" reads a scored CSV you pick, here in the page. It is not uploaded. It goes through the same CSV reader as the file of accounts, and a file without the two columns this tool adds is refused. It is kept in the page's memory until you remove it, press "Clear everything" or reload. It is never part of a link, a profile file, the scored CSV, the summary or anything AI mode sends. "Download the changes as CSV" builds a file in the page under one fixed name, with formula cells made safe.
 - The missing data report is counting done in the page on the scores already there. It makes no request. It is in the summary you copy and the file you download.
 - "Save profile as a file" downloads the profile as a JSON file with one fixed name. Like the link, the file holds the profile only: its name, its description, the criteria and the settings. It never holds account data or a key. The code that writes it copies those named parts and nothing else.
 - "Load a profile file" reads a file you pick, here in the page. It is not uploaded. The text must be the exact shape this tool writes, and every value goes through the same checks as a shared link, or the whole file is refused and nothing changes.
@@ -52,10 +55,10 @@ The provider receives the account data you chose to send and handles it under it
 ## How to check this yourself
 
 1. Open the page, then open your browser's developer tools and select the Network tab.
-2. Load the example, edit the profile, change the backtest's column and values, accept the suggested weights, copy a summary, copy a link, download the scored file, and save and load a profile file. No requests appear.
+2. Load the example, edit the profile, change the backtest's column and values, accept the suggested weights, change the holdout check's share and seed, open "Move up a tier" under an account, copy a summary, copy a link, download the scored file, pick it as the earlier run, download the changes, and save and load a profile file. No requests appear.
 3. In AI mode, preview a request. Still no requests. Press Send, and the only requests are to the one provider host you picked.
 4. In the Console tab, run `fetch("https://example.com")`. The browser refuses it and names the policy.
-5. Read the source. It is thirteen small files: `index.html`, `guard.js`, `csv.js`, `rules.js`, `sample.js`, `share.js`, `profile.js`, `backtest.js`, `report.js`, `ai.js`, `net.js`, `chart.js`, `app.js`. Search them for `fetch`: it is in `net.js` alone.
+5. Read the source. It is fourteen small files: `index.html`, `guard.js`, `csv.js`, `rules.js`, `sample.js`, `share.js`, `profile.js`, `backtest.js`, `compare.js`, `report.js`, `ai.js`, `net.js`, `chart.js`, `app.js`. Search them for `fetch`: it is in `net.js` alone.
 6. Save a profile as a file and open it in a text editor. It holds the profile and nothing else.
 
 You can also download the repo, turn off your internet connection, and open `index.html`. Rules mode works the same.
@@ -71,7 +74,10 @@ You can also download the repo, turn off your internet connection, and open `ind
 | An old AI score staying on screen after a newer attempt failed | A failed attempt clears the earlier result for that account and shows the failure. |
 | A link that says it was copied but opens as an empty page | The page checks the link it built with the same reader that opens links, and refuses to copy one that is too long or would not open. |
 | Two columns of the download sharing a name, so a later tool reads the wrong one | An added column whose name the file already uses is numbered until it is free. The file's own names are not changed. |
-| Weights being changed without you choosing to | The suggestion is shown beside the weights in use. A test pins that a weight is set in two places only: the weight field as you type, and the accept button. |
+| Weights being changed without you choosing to | The suggestion and the holdout check are shown beside the weights in use. A test pins that a weight is set in two places only: the weight field as you type, and one function that the two accept buttons call. Typing a share or a seed changes no weight. |
+| A hostile earlier scored CSV: markup, script, formulas, odd names such as `__proto__`, repeated or blank IDs, made-up scores, or a huge file | A file over 5 MB is refused before it is read. The text goes through the same CSV reader as a file of accounts, and must have the two columns this tool adds or it is refused with a fixed message that repeats nothing from it. A score must be a whole number from 0 to 100 and a tier one of the five this tool writes, or that row is left out and counted. Values are matched as plain text in lists with no inherited names. They are placed on the page as plain text and made safe in the download. A value that is blank or repeated is left out and counted, never guessed. |
+| The earlier file leaking into a link, a profile file or a request | It is held in one variable that the link, the profile file, the scored CSV, the summary and the request builder are never given. A test runs the page and checks each of them. |
+| A split that changes from one look to the next, so a result cannot be checked | The holdout split reads no clock and no random source. The same file, share and seed always give the same parts, and a test pins the example's split account by account. |
 | The key leaking through storage, a link, a download, the page or a log | It lives in one variable. Tests pin every line that uses it, check that no file uses storage, cookies or the console, and run the page to check the key is in no element, link, download or copied text. |
 | The key leaking through an error message | `net.js` drops the text of every error and never reads a header back. `ai.js` answers with fixed messages and never repeats a provider's error text. |
 | The key being used to inject a header | A key must be one line of 8 to 400 printable characters with no spaces, or no request is built. |
@@ -87,12 +93,12 @@ You can also download the repo, turn off your internet connection, and open `ind
 | Markdown, markup or a link inside a cell, copied in the summary | Every value goes through one escape function. Line breaks become spaces, so a value cannot start a heading or a table row, and a bare address is not turned into a link. |
 | A very large file or reply that freezes the page | A file over 5 MB or with more than 60 columns is refused, and a file is cut at 10,000 accounts. A reply is cut at a fixed size before it is read. |
 | Another site embedding the tool to trick you (clickjacking) | The page stays hidden unless it is the top-level page. |
-| A download with a misleading name | Each of the two downloads, the scored CSV and the profile file, has its own fixed file name. No typed text is used in either. |
+| A download with a misleading name | Each of the three downloads, the scored CSV, the changes CSV and the profile file, has its own fixed file name. No typed text is used in any of them. |
 | A value chosen to break the page's own code, such as `__proto__` | Columns are matched by position, the profile is a plain list, and a provider is looked up only among the two the page defines. |
 | A compromised dependency | There are none. |
 | Tracking or data left behind | No cookies, no storage, no analytics, and nothing written to the address while you type. |
 
-Tests in `test/security.test.js`, `test/page.test.js`, `test/profile.test.js`, `test/backtest.test.js`, `test/ai.test.js` and `test/net.test.js` check these on every change, so a later edit cannot quietly remove one. No test calls a real provider or uses a real key: the sender is tested with a stand-in for the browser's request function.
+Tests in `test/security.test.js`, `test/page.test.js`, `test/profile.test.js`, `test/backtest.test.js`, `test/compare.test.js`, `test/ai.test.js` and `test/net.test.js` check these on every change, so a later edit cannot quietly remove one. No test calls a real provider or uses a real key: the sender is tested with a stand-in for the browser's request function.
 
 ## Limits you should know
 
@@ -107,6 +113,9 @@ Tests in `test/security.test.js`, `test/page.test.js`, `test/profile.test.js`, `
 - A profile file is an ordinary file on your device. It holds the profile, including its description. Whoever you send it to can read it.
 - A profile file from someone else can only change the profile on the page: the criteria, the weights, the settings and the text. Read the criteria after you load one, as you would with a link.
 - Suggested weights are fitted to the same accounts the backtest counts. That flatters the backtest, and it is a judgment risk, not a data risk: check them against accounts that were not used.
+- The holdout check lowers one risk, weights that only fit the accounts they came from, and does not remove it. It is a judgment aid on one small file, and trying many seeds and keeping the best one brings the risk back.
+- An earlier scored CSV is an ordinary file that holds accounts and their scores. The page reads the one you pick and keeps it in memory until you remove it or reload. The changes download holds account names and scores from both runs, so check it before you share it.
+- The comparison trusts the earlier file's scores as written. Someone who edits that file can make the list of changes say anything, so use a file you saved yourself.
 - The backtest shows counts from your own file on your own screen. It is included in the summary you copy and the file you download, so check both before you share them.
 - Text on your clipboard can be read by whatever you paste it into.
 

@@ -130,3 +130,67 @@ test("the README's missing data table and suggested weights are what a real run 
   assert.ok(readme.includes(`fitted to these same ${out.decided} accounts, and the smallest group compared has ${out.smallest} accounts, where one account moves the win rate by about ${Math.round(100 / out.smallest)} points`));
   assert.ok(readme.includes(`under ${Backtest.SUGGEST_MIN} accounts with an outcome, or under ${Backtest.SUGGEST_MIN_SIDE} won or ${Backtest.SUGGEST_MIN_SIDE} lost`));
 });
+
+// ---- The README's figures for the holdout check, moving up a tier and the change between two runs ----
+
+test("the README's holdout table, move up a tier counts and comparison counts are what a real run of the example gives", () => {
+  const Backtest = require("../backtest.js");
+  const Compare = require("../compare.js");
+  const Report = require("../report.js");
+  const readme = fs.readFileSync(path.join(__dirname, "..", "README.md"), "utf8");
+  const options = { tiers: Rules.TIERS, noScore: Rules.NO_SCORE, circular: false };
+  const weights = icp.criteria.map((criterion) => criterion.weight);
+  const rescore = (list) => Rules.scoreAll(Rules.withWeights(icp, list), table);
+  const input = { result, table, index: 7, won: ["won"], lost: ["lost"], options, weights, circular: [], share: Backtest.HOLDOUT.share, seed: Backtest.HOLDOUT.seed, rescore };
+  const out = Backtest.holdout(input);
+  assert.ok(readme.includes(`with ${out.share}% held back and seed ${out.seed}. The fit part is ${out.fit.decided} accounts (${out.fit.won} won and ${out.fit.lost} lost) and the test part is ${out.test.decided} accounts (${out.test.won} won and ${out.test.lost} lost):`));
+  out.tiers.forEach((row) => {
+    const line = `| ${row.tier} | ${row.testNow} | ${row.testFitted} | ${row.allNow} | ${row.allFitted} |`;
+    assert.ok(readme.includes(line), line);
+  });
+  out.weights.forEach((row) => {
+    const kept = row.kind === "compared" ? "" : " (kept)";
+    const line = `| ${row.label} | ${row.current} | ${row.all}${kept} | ${row.suggested}${kept} |`;
+    assert.ok(readme.includes(line), line);
+  });
+  const top = out.tiers[0].groups;
+  assert.ok(readme.includes(`the test part has ${top[0].decided} tier A accounts with the weights in use and ${top[1].decided} with the fitted weights, both under ${Backtest.MIN_GROUP}`));
+  assert.ok(readme.includes(`With ${out.fit.decided + out.test.decided} accounts with an outcome, the example is too small`));
+  const refused = [10, 20, 40, 50].filter((share) => !Backtest.holdout(Object.assign({}, input, { share })).ok);
+  assert.deepEqual(refused, [10, 20, 40, 50]);
+  assert.ok(readme.includes("A share of 10%, 20%, 40% or 50% is refused for the example"));
+  assert.ok(readme.includes(`The fit part needs at least ${Backtest.SUGGEST_MIN} accounts with an outcome, with at least ${Backtest.SUGGEST_MIN_SIDE} won and ${Backtest.SUGGEST_MIN_SIDE} lost. The test part needs at least ${Backtest.HOLDOUT.minTest}, with at least ${Backtest.MIN_GROUP} won and ${Backtest.MIN_GROUP} lost.`));
+  assert.ok(readme.includes(`The share is a whole percent from ${Backtest.HOLDOUT.minShare} to ${Backtest.HOLDOUT.maxShare} and starts at ${Backtest.HOLDOUT.share}. The seed is a whole number from 0 to ${Backtest.HOLDOUT.maxSeed} and starts at ${Backtest.HOLDOUT.seed}.`));
+
+  // Moving up a tier.
+  let top9 = 0, below = 0, one = 0, must = 0, blocked = 0, alone = 0;
+  result.accounts.forEach((account) => {
+    const next = Rules.nextTier(icp, account);
+    if (next.kind === "top") return void top9++;
+    below++;
+    if (next.blockers.length > 0) blocked++;
+    if (next.options.length === 0) return void alone++;
+    if (next.options[0].items.length === 1) one++;
+    if (next.options[0].items.length === 1 && next.options[0].items[0].must) must++;
+  });
+  assert.ok(readme.includes(`${top9} accounts are in tier A already. Of the other ${below}, ${one} are one criterion from the next tier, and for ${must} of those the criterion is the must-have. ${blocked} match the disqualifier and would first have to stop matching it, which for ${alone} of them is enough on its own.`));
+  const row = table.rows.findIndex((cells) => cells[0] === "Kestrelwood Data Systems");
+  const kestrel = Rules.nextTier(icp, result.accounts[row]);
+  assert.ok(readme.includes(`Kestrelwood Data Systems, at ${result.accounts[row].score} in tier ${kestrel.from}, would reach tier ${kestrel.to} with either of two criteria: "${kestrel.options[0].items[0].label}" (the score would be ${kestrel.options[0].score}) or "${kestrel.options[1].items[0].label}" (the score would be ${kestrel.options[1].score}).`));
+  assert.ok(readme.includes(`Up to ${Rules.NEXT_OPTIONS} sets are listed`));
+  assert.ok(readme.includes(`The search stops after ${Rules.NEXT_BUDGET.toLocaleString("en-US")} sets for one account.`));
+
+  // The change between two runs: the example's scored CSV against the example with the suggested weights in use.
+  const missing = Rules.missingReport(result);
+  const csv = Csv.serialize(Report.buildCsvRows(result, { icp, table, nameIndex: 0, ai: [], backtest: null, missing }));
+  const earlier = Compare.readEarlier(Csv.parse(csv, { maxColumns: Compare.MAX_COLUMNS }));
+  const suggestion = Backtest.suggestWeights(Backtest.run(result, table, 7, ["won"], ["lost"], options), weights, { circular: [] });
+  const after = weights.slice();
+  suggestion.rows.forEach((entry) => (after[entry.index] = entry.suggested));
+  const compared = Compare.compare({ table, result: rescore(after), nameIndex: 0, keyIndex: Compare.guessKey(table.headers, earlier.headers, 0), earlier, tiers: Rules.TIERS, noScore: Rules.NO_SCORE });
+  const c = compared.counts;
+  assert.ok(readme.includes(`All ${compared.compared} accounts match on the company column: ${c.up} moved up a tier, ${c.down} moved down a tier, ${c.score} changed score within a tier and ${c.same} did not change. None is new or missing.`));
+  assert.deepEqual([c.added, c.gone], [0, 0]);
+  assert.ok(readme.includes("`" + Compare.FILE_NAME + "` has these columns: " + Compare.HEADERS.join(", ") + "."));
+  assert.ok(readme.includes(`up to 5 MB, ${Compare.MAX_COLUMNS} columns and 10,000 accounts, and the page lists the first ${Compare.SHOWN} changes`));
+});

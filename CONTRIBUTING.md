@@ -12,7 +12,7 @@ Thanks for wanting to help. Small, focused changes are the easiest to review.
 - The scoring rules are in `rules.js`. It has no DOM and no network code, and `test/rules.test.js` covers it.
 - The text sent to a model, the request bodies and the check on every reply are in `ai.js`. It makes no request itself.
 - `net.js` is the only file allowed to make a request, and only to the two fixed provider addresses. A test fails if any other file does.
-- The backtest's counting and the suggested weights are in `backtest.js`, the missing data report is in `rules.js`, and the profile file is written and read in `profile.js`. None of them has DOM or network code.
+- The backtest's counting, the suggested weights and the holdout check are in `backtest.js`, the missing data report and what would move an account up a tier are in `rules.js`, the change between two runs is in `compare.js`, and the profile file is written and read in `profile.js`. None of them has DOM or network code.
 - The sample accounts, their outcomes and the example profile are in `sample.js`. They are made up.
 
 ## Rules for a change
@@ -26,6 +26,9 @@ Thanks for wanting to help. Small, focused changes are the easiest to review.
 - Sample data is made up. Never commit real account data, and never commit a key.
 - The backtest only counts. It never says a gap is significant, proven or caused by the profile, and a group under the stated floor is marked as too small to read.
 - Suggested weights are a proposal worked out by one stated rule, with the arithmetic shown. They are never applied without a press of the button, never offered under the stated minimum, and always come with the warning about fitting weights to the accounts they are tested on. No model is involved.
+- The holdout split is repeatable: no clock and no random source. It is refused when either part is under its stated floor, and it always comes with the list of what it does not show.
+- "Move up a tier" uses the same arithmetic as the score, and a test checks every listed set against a real rescore. No model is involved.
+- An earlier scored CSV is treated as hostile. It is never part of a link, a profile file, the scored CSV, the summary or a request, and an account that cannot be matched one to one is left out and counted, never guessed.
 - A column is tracked by its position in the file, never by its name.
 - Plain words in text people read. No em dashes. No statistics or benchmarks stated as fact.
 

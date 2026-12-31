@@ -31,6 +31,9 @@ The built-in example, 60 made-up companies, at 1280 pixels wide.
 - **A sortable table, tier counts and a chart:** the chart has the same numbers in a table under it.
 - **Backtest, optional:** if your file has a column that says which accounts you won and lost, pick it and choose which values count as won and which as lost. The page shows the win rate and the count for each tier, says whether tier A won more often than B, C and Not a fit, and for each criterion sets the win rate when it was met against when it was not. Blanks and other values are left out and counted. A group with fewer than 5 accounts that have an outcome is marked as too small to read.
 - **Suggested weights from the backtest, optional:** after a backtest, the page proposes a weight for each scored criterion from your own outcomes, by one stated rule, beside the weights in use and with the arithmetic for each. Nothing changes unless you press "Use the suggested weights". It is plain arithmetic in the page: no model and no request. It is refused under 30 accounts with an outcome, or under 5 won or 5 lost, and it comes with a warning that weights fitted to the same accounts they are tested on flatter the result.
+- **Holdout check for the suggested weights, optional:** the accounts with an outcome are split into a fit part and a test part by a seeded, repeatable rule. The weights are fitted on the fit part alone, and the win rate of each tier is counted on the test part, beside the figure for weights fitted and counted on the same accounts. You set the share held back and the seed. It is refused when either part is too small, with the counts, and it lists what it does not show.
+- **What would move an account up a tier:** "Move up a tier" under an account lists the criteria it does not meet now that would lift it to the next tier if they were met, smallest set first, with the score each set would give. It uses the weights and cut-offs in use. Rules only: no model and no request.
+- **Changes since an earlier run:** pick a scored CSV this tool saved earlier, and the page lists the accounts whose tier or score is different now, the new accounts and the missing ones, matched on an account ID or the account name. "Download the changes as CSV" saves the list.
 - **AI reasons, optional:** for the accounts you select, a model returns a fit score, a two sentence reason and one opening angle. The AI score sits next to the rules score and never replaces it.
 - **Download scored CSV:** your original columns plus the score, the tier, the reasons and the criteria that could not be checked. With a backtest on, one more column says whether each account counted as won, lost or left out. If your file already has a column with one of the added names, the added one is numbered, so no two columns share a name.
 - **Copy summary as Markdown, and print.** Both include the missing data report, and the backtest when it is on.
@@ -46,9 +49,11 @@ Open the [live demo](https://shenrydev.github.io/ICP-account-scorer/), or downlo
 1. Load your accounts, or press "Load an example".
 2. Add a criterion for each thing that makes an account a good fit, and give it a weight.
 3. Read the results. Change a criterion and every score updates as you type.
-4. Optional: if the file says which accounts you won and lost, pick that column under the account name column to backtest the tiers. Under the backtest, read the suggested weights and the warning, and press "Use the suggested weights" only if you want them.
-5. Optional: save the profile as a file, so you can load it next time or hand it to a colleague.
-6. Optional: open "AI reasons", choose a provider, paste a key, preview the first request and send.
+4. Optional: if the file says which accounts you won and lost, pick that column under the account name column to backtest the tiers. Under the backtest, read the suggested weights and the warning, and press "Use the suggested weights" only if you want them. Under that, the holdout check shows how weights fitted on one part of the accounts did on the other. Try more than one seed.
+5. Optional: press "Move up a tier" under an account to see what would lift it to the next tier.
+6. Optional: under "Changes since an earlier run", pick a scored CSV you downloaded from this tool before, to see what moved since then.
+7. Optional: save the profile as a file, so you can load it next time or hand it to a colleague.
+8. Optional: open "AI reasons", choose a provider, paste a key, preview the first request and send.
 
 ## How the score is worked out
 
@@ -86,6 +91,39 @@ The backtest shows, for each criterion, the win rate when it was met against whe
 - It is a proposal. The current weight and the suggested weight sit side by side, and the profile changes only when you press "Use the suggested weights". After that the weights are ordinary weights: edit them, share them in a link, save them in a profile file.
 - **Read the warning.** The weights are fitted to the same accounts the backtest counts, so the backtest will look better with them whether or not they hold up on other accounts. Check them on accounts that were not used. The page also names the smallest group compared and how far one account moves its win rate.
 - No model is involved and nothing is sent. It is arithmetic on counts already on the page.
+
+## The holdout check
+
+The suggested weights are fitted to the same accounts the backtest counts, so the backtest flatters them. The holdout check keeps some accounts back.
+
+- **The split.** Only accounts with an outcome take part. The won accounts, in the order of the file, are shuffled by a small fixed number generator started from the seed, then the lost accounts by the same generator. The first share of each list goes to the test part, rounded to the nearest account, and the rest to the fit part. Won and lost are split apart so both parts keep about the same win rate.
+- **Repeatable.** The same file, share and seed always give the same two parts. Nothing reads a clock or a random source. The share is a whole percent from 10 to 50 and starts at 30. The seed is a whole number from 0 to 999999 and starts at 1. Neither is part of the profile, a link or a profile file.
+- **Fit, then test.** The weights are worked out on the fit part alone, by the same rule as the suggested weights. Every account is then scored with them, and the win rate of each tier is counted on the test part only.
+- **Side by side.** For each tier the page shows four groups: the test part with the weights in use, the test part with the weights fitted on the fit part, every account with the weights in use, and every account with weights fitted on all of them. The last is the same-accounts figure the suggested weights already gave. It is flattered by the fitting. The test part's figure is not.
+- **Floors.** The fit part needs at least 30 accounts with an outcome, with at least 5 won and 5 lost. The test part needs at least 10, with at least 5 won and 5 lost. Under that the check is refused and the page states the floors and the counts of both parts. They are plain floors, not a test of anything. Within the check, a group under 5 is marked as too small to read, and when tier A in the test part is under 5 the page says the split shows nothing either way about tier A.
+- **"Use the weights fitted on the fit part"** puts those weights into the profile. Nothing changes without that press.
+- **What it does not show.** The test part is small. Another seed gives another split and can give another answer, and if you keep the seed that looks best, you have fitted to the test part too. Both parts come from one file: the same period, the same team and the same choice of which accounts to work. The criteria and the cut-offs were chosen with every account in view, so only the weights were kept away from the test part. It counts what happened, and makes no claim that a gap is real or that the profile caused it.
+- No model is involved and nothing is sent.
+
+## What would move an account up a tier
+
+- For each account below tier A, the page looks for sets of criteria the account does not meet now, or could not be checked on, that would lift it to the next tier if they were met. It uses the same arithmetic as the score, with the weights and cut-offs in use.
+- **Smallest set first.** Sets of one criterion are tried, then two, and so on. A set that holds a smaller set already found is not listed. Up to 3 sets are listed, with a count of any others of the same size, and each comes with the score and the tier it would give.
+- **Must-haves.** When a failed must-have makes an account Not a fit, that must-have is in every set. When a failed must-have only caps the score, it is in a set only if the cap is in the way.
+- **Disqualifiers.** An account that matches a disqualifier would first have to stop matching it. The page says so, and then lists what else it would need, or says that this alone is enough.
+- **What each criterion is now.** Each one is marked as not met, a blank cell, an unreadable value, or a column the file does not have. A criterion with weight 0 is never offered.
+- The search stops after 4,000 sets for one account. If it stops early, the page says so and gives one set that works, which may not be the smallest.
+- It says what the arithmetic needs. It does not say an account can change, or that it should.
+
+## Changes since an earlier run
+
+- Pick a file saved earlier with "Download scored CSV". It is read in the page, like the file of accounts, and is not uploaded. It must have the "ICP score" and "ICP tier" columns this tool adds, or it is refused.
+- **Matching.** Accounts are matched on one column that both files have. The page picks an ID column if it finds one ("account id", "record id", "id", "domain" and similar), or else the account name column, and you can change it. Values match without regard to capitals or extra spaces.
+- **What is listed.** Accounts that moved up a tier, moved down a tier, or changed score within a tier, then new accounts and accounts that are missing now. The page shows the first 100, tier moves first, and the download has every one.
+- **What is left out, and counted.** An account whose matching value is blank, or is in more than one row of either file, cannot be matched one to one, so it is left out and never guessed. So is an earlier row whose score or tier is not one this tool writes.
+- **The download.** `icp-account-scorer-changes.csv` has these columns: Matched on, Account, Change, Earlier score, Earlier tier, Score now, Tier now, Score change. Formula cells are made safe, as in the scored CSV.
+- It compares the scores saved in the earlier file with the scores on the page now. A change can come from the account's data, from an edit to the profile, or from both. The earlier file does not hold the profile it was scored with, so the page cannot say which.
+- The scored CSV itself has not changed: the same columns, in the same order.
 
 ## Missing data report
 
@@ -165,6 +203,30 @@ The suggested weights for the example, from its 47 accounts with an outcome (16 
 
 Press "Use the suggested weights" and the tiers become 9 A, 7 B, 10 C and 34 Not a fit, and tier A goes from 6 won of 8 (75%) to 7 won of 9 (78%). That is the flattery the warning is about: the weights were fitted to these same 47 accounts, and the smallest group compared has 8 accounts, where one account moves the win rate by about 13 points.
 
+The holdout check for the example, with 30% held back and seed 1. The fit part is 33 accounts (11 won and 22 lost) and the test part is 14 accounts (5 won and 9 lost):
+
+| Tier | Test part, weights in use | Test part, weights fitted on the fit part | All accounts, weights in use | All accounts, weights fitted on all of them |
+|---|---|---|---|---|
+| A | 2 of 4 (50%), too small to read | 2 of 3 (67%), too small to read | 6 of 8 (75%) | 7 of 9 (78%) |
+| B | None | 0 of 3 (0%), too small to read | 4 of 7 (57%) | 3 of 5 (60%) |
+| C | 1 of 3 (33%), too small to read | 1 of 1 (100%), too small to read | 2 of 7 (29%) | 2 of 8 (25%) |
+| Not a fit | 2 of 7 (29%) | 2 of 7 (29%) | 4 of 25 (16%) | 4 of 25 (16%) |
+
+| Criterion | Weight now | Fitted on all accounts | Fitted on the fit part |
+|---|---|---|---|
+| industry is one of: Software, Fintech | 3 | 3 | 3 |
+| employees is between 50 and 500 | 3 | 2.8 | 1.5 |
+| country is one of: United States, Canada, United Kingdom | 2 | 2.4 | 2.9 |
+| tech used contains any of: Salesforce, HubSpot | 2 | 2.6 | 1.4 |
+| last funding year is at least 2022 | 1 | 0 | 0 |
+| annual revenue band is not blank | 1 | 1 (kept) | 1 (kept) |
+
+With 47 accounts with an outcome, the example is too small for the check to say anything about tier A: the test part has 4 tier A accounts with the weights in use and 3 with the fitted weights, both under 5, and the page says so. That is the honest answer for a file this size. The weights move a lot between the two fits, which is its own warning. A share of 10%, 20%, 40% or 50% is refused for the example, because one part falls under its floor.
+
+What would move the example's accounts up a tier: 9 accounts are in tier A already. Of the other 51, 50 are one criterion from the next tier, and for 30 of those the criterion is the must-have. 4 match the disqualifier and would first have to stop matching it, which for 1 of them is enough on its own. Kestrelwood Data Systems, at 75 in tier B, would reach tier A with either of two criteria: "tech used contains any of: Salesforce, HubSpot" (the score would be 92) or "last funding year is at least 2022" (the score would be 83).
+
+Changes since an earlier run, for the example: download the scored CSV, press "Use the suggested weights", and pick the downloaded file as the earlier run. All 60 accounts match on the company column: 2 moved up a tier, 5 moved down a tier, 25 changed score within a tier and 28 did not change. None is new or missing.
+
 Every company in the example is invented, and so is every outcome. The outcomes were written to give the backtest something to show, including one criterion with a lower win rate when met and two groups too small to read. They are not evidence that this profile, or any profile, works.
 
 ## AI reasons
@@ -201,6 +263,10 @@ Details and how to check it yourself are in [SECURITY.md](SECURITY.md).
 - It is not a prediction. The score is the share of your own criteria an account met, and it is only as good as the criteria and the data.
 - The backtest counts what happened in one file. It makes no claim that a gap is real or that the profile caused it. Accounts you already chose to work may have been won for reasons the file does not hold.
 - Suggested weights are fitted to the same accounts the backtest counts, which flatters the backtest. They are a starting point to check against accounts that were not used, not a finding.
+- The holdout check tests weights on accounts they were not fitted to, but the test part is small, comes from the same file and changes with the seed. A good result on it is not a result on accounts from anywhere else.
+- "Move up a tier" is arithmetic on your own weights and cut-offs. It does not know whether an account can change, and a criterion on a column the file does not have cannot be met from that file.
+- The comparison with an earlier run cannot tell a change in an account's data from a change to the profile. It matches on one column, and an account whose value there is blank or repeated is left out and counted.
+- The comparison reads an earlier file of up to 5 MB, 80 columns and 10,000 accounts, and the page lists the first 100 changes. The download has every one.
 - A profile with many long values can be too long for a link. The page says so and copies nothing. Save the profile as a file instead.
 - The backtest lists the 20 most common values of the outcome column. An account with a rarer value is left out and counted.
 - A profile file over 512 KB is refused. The largest profile this tool can save is smaller than that.
@@ -211,7 +277,7 @@ Details and how to check it yourself are in [SECURITY.md](SECURITY.md).
 - AI mode sends at most 50 accounts in one run, and a cell longer than 500 characters is cut before it is sent.
 - A model can be wrong, can be steered by text in a cell, and may answer differently each time.
 - A browser or a password manager may still offer to save the key field, even though the page asks it not to.
-- Nothing is saved by the page. Reload it and the accounts, the profile, the results and the key are gone, unless you copied a link, saved the profile as a file or downloaded the scored CSV.
+- Nothing is saved by the page. Reload it and the accounts, the profile, the earlier file, the results and the key are gone, unless you copied a link, saved the profile as a file or downloaded the scored CSV.
 
 ## Security
 
@@ -225,19 +291,20 @@ Needs Node 20 or newer. No install step.
 node --test
 ```
 
-There are 780 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
+There are 884 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
 
 ## Files
 
 | File | What it is |
 |---|---|
 | `index.html` | The page |
-| `rules.js` | The criteria, the score, the tiers, the data coverage and the missing data report. No DOM |
+| `rules.js` | The criteria, the score, the tiers, the data coverage, the missing data report and what would move an account up a tier. No DOM |
 | `csv.js` | Reads and writes CSV text, with size caps, and makes formula cells safe |
 | `sample.js`, `sample-accounts.csv` | The 60 made-up companies, their invented outcomes and the example profile |
 | `share.js` | Packs the profile into a link and reads it back, refusing anything malformed |
 | `profile.js` | Writes the profile as the text of a JSON file and reads one back, refusing anything malformed |
-| `backtest.js` | Counts the win rate for each tier and each criterion against an outcome column, and works out the suggested weights. No DOM |
+| `backtest.js` | Counts the win rate for each tier and each criterion against an outcome column, works out the suggested weights, and runs the holdout check. No DOM |
+| `compare.js` | Sets the scores on the page beside an earlier scored CSV: what moved, what is new and what is missing. No DOM |
 | `report.js` | Builds the Markdown summary and the rows of the scored CSV, and escapes every value |
 | `ai.js` | Builds the prompt and the request for each provider, and checks every reply. Makes no request |
 | `net.js` | The only file that makes a request. Two fixed addresses, a concurrency cap, a time limit and Stop |
@@ -245,12 +312,13 @@ There are 780 tests. They run on Linux and Windows on every push. No test calls 
 | `app.js` | Connects the page to all of the above |
 | `guard.js` | Keeps the page hidden if another site tries to embed it |
 | `style.css` | Styles, light and dark, and the print layout |
-| `test/rules.test.js` | Tests for the scoring rules and the missing data report |
+| `test/rules.test.js` | Tests for the scoring rules, the missing data report and what would move an account up a tier |
 | `test/csv.test.js` | Tests for the CSV reader and writer |
 | `test/sample.test.js` | Tests that the example gives the figures in this file |
 | `test/share.test.js` | Tests for the link, with hostile input |
 | `test/profile.test.js` | Tests for the profile file, with hostile input |
-| `test/backtest.test.js` | Tests for the backtest: the counts, what is left out, the small-group warnings and the suggested weights |
+| `test/backtest.test.js` | Tests for the backtest: the counts, what is left out, the small-group warnings, the suggested weights and the holdout check |
+| `test/compare.test.js` | Tests for the change between two runs, with hostile files |
 | `test/report.test.js` | Tests for the Markdown summary and the download's rows |
 | `test/ai.test.js` | Tests for the prompt, the request for both providers, and replies that are hostile or malformed |
 | `test/net.test.js` | Tests for the sender, with a stand-in for the browser's request function |
