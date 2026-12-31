@@ -893,3 +893,111 @@ test("the note under a set says it is arithmetic on the weights in use and makes
   assert.equal(Rules.NEXT_NOTE, "Worked out from the weights and cut-offs in use and nothing else. It says what the arithmetic needs. It does not say the account can change, or that it should.");
   assert.doesNotMatch(Rules.NEXT_NOTE, /likely|predict|will win|should buy/i);
 });
+
+// ---- A must-have that could not be checked, with missing data skipped ----
+
+test("with missing data skipped, a must-have that could not be checked is not forced into every set: one criterion is named when one is enough", () => {
+  const icp = icpOf(
+    [
+      crit({ column: "ind", op: "oneof", terms: ["software"], role: "must", weight: 10 }),
+      crit({ column: "a", op: "notblank", weight: 60 }),
+      crit({ column: "b", op: "notblank", weight: 40 }),
+      crit({ column: "d", op: "notblank", weight: 5 }),
+    ],
+    { missing: "skip", mustMode: "notfit" }
+  );
+  const headers = ["ind", "a", "b", "d"];
+  const account = score(icp, headers, ["", "x", "", "x"]);
+  assert.deepEqual([account.score, account.tier], [62, "B"]);
+  // Meeting b alone is enough, as a real rescore shows.
+  const real = score(icp, headers, ["", "x", "x", "x"]);
+  assert.deepEqual([real.score, real.tier], [100, "A"]);
+  const next = Rules.nextTier(icp, account);
+  assert.deepEqual(next.options.map((option) => [option.items.map((item) => item.index), option.score, option.tier]), [[[2], 100, "A"]]);
+  assert.deepEqual(next.lines.slice(0, 2), ["To reach tier A (a score of 80 or more), it would need this:", "1 criterion: b is not blank (not met now). The score would be 100, tier A."]);
+});
+
+test("a must-have that could not be checked is still in every set when missing data counts as not met", () => {
+  const icp = icpOf([crit({ column: "ind", op: "oneof", terms: ["software"], role: "must", weight: 10 }), crit({ column: "a", op: "notblank", weight: 60 }), crit({ column: "b", op: "notblank", weight: 40 })], { missing: "fail", mustMode: "notfit" });
+  const account = score(icp, ["ind", "a", "b"], ["", "x", ""]);
+  assert.equal(account.tier, "Not a fit");
+  const next = Rules.nextTier(icp, account);
+  assert.ok(next.options.length > 0);
+  next.options.forEach((option) => assert.ok(option.items.some((item) => item.index === 0 && item.must)));
+  // And a must-have that was checked and failed is in every set under either setting.
+  for (const missing of Rules.MISSING) {
+    const failed = Rules.nextTier(Object.assign({}, icp, { missing }), score(Object.assign({}, icp, { missing }), ["ind", "a", "b"], ["retail", "x", ""]));
+    assert.ok(failed.options.length > 0, missing);
+    failed.options.forEach((option) => assert.ok(option.items.some((item) => item.index === 0), missing));
+  }
+});
+
+test("over a few thousand made-up profiles and accounts, the first set listed is a smallest set that really lifts the account, by trying every set", () => {
+  // A small fixed generator, so the same cases run every time.
+  let seed = 20261231;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  let checked = 0;
+  let listed = 0;
+  let skippedMust = 0;
+  for (let round = 0; round < 4000; round++) {
+    const count = 2 + Math.floor(rand() * 6);
+    const headers = letters(count);
+    const criteria = headers.map((column) => {
+      const op = pick(["oneof", "oneof", "notblank"]);
+      const role = pick(["score", "score", "score", "must", "must", "disqualify"]);
+      return crit({ column, op, terms: op === "oneof" ? ["yes"] : [], role, weight: role === "disqualify" ? 0 : pick([0, 1, 2, 3, 5, 10, 40, 60]) });
+    });
+    const tiers = pick([{ a: 80, b: 60, c: 40 }, { a: 90, b: 50, c: 10 }, { a: 70, b: 65, c: 60 }, { a: 100, b: 99, c: 1 }]);
+    const icp = icpOf(criteria, { missing: pick(Rules.MISSING), mustMode: pick(Rules.MUST_MODES), cap: pick([0, 39, 55, 79, 100]), tiers });
+    const cells = criteria.map((criterion) => (criterion.op === "oneof" ? pick(["yes", "no", "no", "", ""]) : pick(["x", "", ""])));
+    const account = score(icp, headers, cells);
+    const next = Rules.nextTier(icp, account);
+    if (next.kind === "top" || next.kind === "noscore") continue;
+    assert.equal(next.partial, false);
+    const target = Rules.tierRank(account.tier) - 1;
+    // The cells with every disqualifier cleared, as the answer assumes, and the criteria that could be met.
+    const base = cells.map((cell, index) => (criteria[index].role === "disqualify" ? (criteria[index].op === "oneof" ? "no" : "") : cell));
+    const open = account.details.filter((detail) => detail.role !== "disqualify" && detail.outcome !== "met").map((detail) => detail.index);
+    const lifted = (set) => {
+      const changed = base.map((cell, index) => (set.includes(index) ? (criteria[index].op === "oneof" ? "yes" : "x") : cell));
+      const real = score(icp, headers, changed);
+      return { ok: real.tier !== "No score" && Rules.tierRank(real.tier) <= target, real };
+    };
+    let smallest = null;
+    for (let bits = 0; bits < 1 << open.length; bits++) {
+      const set = open.filter((index, at) => bits & (1 << at));
+      if ((smallest === null || set.length < smallest) && lifted(set).ok) smallest = set.length;
+    }
+    const where = JSON.stringify({ round, icp, cells });
+    checked++;
+    if (next.kind === "none") {
+      assert.equal(smallest, null, where);
+      continue;
+    }
+    assert.notEqual(smallest, null, where);
+    if (next.options.length === 0) {
+      // Stopping the disqualifiers alone is enough.
+      assert.equal(smallest, 0, where);
+      continue;
+    }
+    listed++;
+    assert.equal(next.options[0].items.length, smallest, where);
+    next.options.forEach((option, at) => {
+      const made = lifted(option.items.map((item) => item.index));
+      assert.ok(made.ok, where);
+      assert.deepEqual([made.real.score, made.real.tier], [option.score, option.tier], where);
+      if (at > 0) assert.ok(option.items.length >= next.options[at - 1].items.length, where);
+    });
+    if (icp.missing === "skip" && account.details.some((detail) => detail.role === "must" && detail.outcome === "missing")) skippedMust++;
+  }
+  // The cases cover what they are meant to: many with a set listed, and many with a skipped must-have.
+  assert.ok(checked > 2000, String(checked));
+  assert.ok(listed > 1000, String(listed));
+  assert.ok(skippedMust > 100, String(skippedMust));
+});

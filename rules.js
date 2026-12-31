@@ -719,10 +719,14 @@
     }
 
     // A failed must-have that makes the account Not a fit is in every set.
+    // One that could not be checked counts as failed only when missing
+    // data counts as not met. When missing data is skipped, scoring leaves
+    // it out, so it holds nothing back and is a criterion like any other.
     var forced = [];
     var free = [];
     candidates.forEach(function (detail) {
-      if (detail.role === "must" && icp.mustMode !== "cap") forced.push(detail.index);
+      var failed = detail.outcome === "notmet" || icp.missing !== "skip";
+      if (detail.role === "must" && icp.mustMode !== "cap" && failed) forced.push(detail.index);
       else free.push(detail.index);
     });
 
