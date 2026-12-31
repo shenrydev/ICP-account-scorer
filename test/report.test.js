@@ -356,3 +356,42 @@ test("the report is never given a key, and writes none", () => {
   assert.doesNotMatch(Report.buildSummary(result, withKey), /sk-test/);
   assert.doesNotMatch(Csv.serialize(Report.buildCsvRows(result, withKey)), /sk-test/);
 });
+
+// ---- An "@" in a value ----
+
+for (const [name, value, want] of [
+  ["a handle", "ask @dana about it", "ask @<!-- -->dana about it"],
+  ["a mail address", "dana@vellacourt.example", "dana@<!-- -->vellacourt.example"],
+  ["a handle that starts with a digit", "@7even", "@<!-- -->7even"],
+  ["a handle with an accented first letter", "@\u00e9mile", "@<!-- -->\u00e9mile"],
+  ["a handle in another script", "@\u03a9mega", "@<!-- -->\u03a9mega"],
+  ["two in a row", "@@team", "@@<!-- -->team"],
+  ["a mail address scheme", "mailto:a@b.example", "mailto\\:a@<!-- -->b.example"],
+  ["an @ before a space or a mark", "5 @ $10, @-x, @", "5 @ $10, @-x, @"],
+  ["markup beside a handle", "<!-- x --> @a <b>", "&lt;!-- x --&gt; @<!-- -->a &lt;b&gt;"],
+]) {
+  test(`${name} cannot become a mention or a mail link in the Markdown`, () => assert.equal(Report.escapeMarkdown(value), want));
+}
+
+test("no @ in the Markdown summary is followed by a letter or a digit, wherever the value came from", () => {
+  const rows = table.rows.map((cells) => cells.slice());
+  rows[0][0] = "@dana Holdings";
+  rows[1][0] = "ops@\u00e9cole.example";
+  const hostile = { headers: table.headers.map((header, index) => (index === 1 ? "@" + header : header)), rows };
+  const other = Rules.normalizeIcp(Object.assign({}, Sample.ICP, { name: "For @everyone at @\u03a9mega" }));
+  other.criteria.forEach((criterion) => {
+    if (criterion.column === table.headers[1]) criterion.column = "@" + criterion.column;
+  });
+  const scored = Rules.scoreAll(other, hostile);
+  const ai = [{ row: 0, name: "@dana Holdings", score: 50, reason: "Ask @dana or mail ops@vellacourt.example", risk: "@here" }];
+  const text = Report.buildSummary(scored, context({ icp: other, table: hostile, lines: Rules.describeIcp(other), ai }));
+  assert.ok(text.includes("@<!-- -->"));
+  assert.doesNotMatch(text, /@[\p{L}\p{N}]/u);
+  // Nothing else in the summary is markup: with the empty comments taken out, no angle bracket is left.
+  assert.doesNotMatch(text.split("<!-- -->").join(""), /<|>/);
+});
+
+test("the Markdown summary of the example, which holds no @, is unchanged by that rule", () => {
+  assert.ok(!EXPECTED.includes("@"));
+  assert.equal(Report.buildSummary(result, context()), EXPECTED);
+});
