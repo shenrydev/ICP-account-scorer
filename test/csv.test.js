@@ -152,3 +152,19 @@ test("what is written can be read back", () => {
   const back = Csv.parse(Csv.serialize(rows));
   assert.deepEqual([back.headers].concat(back.rows), rows);
 });
+
+// ---- A cell that starts with a plus sign ----
+
+for (const cell of ["+1-555-123-4567", "+1-1", "+1-555 010 0199", "+1 555-010-0199", "+1 (555) 010-0199", "+1 (555) 010 0199", "+44 (0)20 7946 0000", "+1.555.010.0199", "+1 555 010 0199 -1", "+1\t2", "+1\n2", "+1 555 010 0199x", "+ 1 555", "+"]) {
+  test(`a cell that starts with a plus sign and holds more than digits and spaces is made plain text: ${JSON.stringify(cell)}`, () => {
+    assert.equal(Csv.safeCell(cell), "'" + cell);
+    // It comes back out of the file as text that starts with the apostrophe, so a spreadsheet has nothing to work out.
+    assert.equal(Csv.parse("a\n" + Csv.serialize([[cell]])).rows[0][0].charAt(0), "'");
+  });
+}
+
+for (const cell of ["+1 555 010 0199", "+15550100199", "+44 20 7946 0000", "+1", "+12.5", "-1,200", "+1,200.50"]) {
+  test(`a phone number of digits and spaces after a plus sign, or a plain signed number, is still left alone: ${JSON.stringify(cell)}`, () => {
+    assert.equal(Csv.safeCell(cell), cell);
+  });
+}

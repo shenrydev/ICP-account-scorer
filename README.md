@@ -109,7 +109,7 @@ The suggested weights are fitted to the same accounts the backtest counts, so th
 
 - For each account below tier A, the page looks for sets of criteria the account does not meet now, or could not be checked on, that would lift it to the next tier if they were met. It uses the same arithmetic as the score, with the weights and cut-offs in use.
 - **Smallest set first.** Sets of one criterion are tried, then two, and so on. A set that holds a smaller set already found is not listed. Up to 3 sets are listed, with a count of any others of the same size, and each comes with the score and the tier it would give.
-- **Must-haves.** When a failed must-have makes an account Not a fit, that must-have is in every set. When a failed must-have only caps the score, it is in a set only if the cap is in the way.
+- **Must-haves.** When a failed must-have makes an account Not a fit, that must-have is in every set. A must-have that could not be checked counts as failed only when missing values are counted as not met. When they are left out of the score, such a must-have holds nothing back, so it is not put in every set. When a failed must-have only caps the score, it is in a set only if the cap is in the way.
 - **Disqualifiers.** An account that matches a disqualifier would first have to stop matching it. The page says so, and then lists what else it would need, or says that this alone is enough.
 - **What each criterion is now.** Each one is marked as not met, a blank cell, an unreadable value, or a column the file does not have. A criterion with weight 0 is never offered.
 - The search stops after 4,000 sets for one account. If it stops early, the page says so and gives one set that works, which may not be the smallest.
@@ -119,9 +119,9 @@ The suggested weights are fitted to the same accounts the backtest counts, so th
 
 - Pick a file saved earlier with "Download scored CSV". It is read in the page, like the file of accounts, and is not uploaded. It must have the "ICP score" and "ICP tier" columns this tool adds, or it is refused.
 - **Matching.** Accounts are matched on one column that both files have. The page picks an ID column if it finds one ("account id", "record id", "id", "domain" and similar), or else the account name column, and you can change it. Values match without regard to capitals or extra spaces.
-- **What is listed.** Accounts that moved up a tier, moved down a tier, or changed score within a tier, then new accounts and accounts that are missing now. The page shows the first 100, tier moves first, and the download has every one.
+- **What is listed.** Accounts that moved up a tier or moved down a tier, then accounts that had no score and are scored now ("Now scored") and accounts that had a score and have none now ("No longer scored"), then accounts that changed score within a tier, then new accounts and accounts that are missing now. "No score" is not a tier, so a move to or from it is never called a tier up or a tier down. The page shows the first 100, tier moves first, and the download has every one.
 - **What is left out, and counted.** An account whose matching value is blank, or is in more than one row of either file, cannot be matched one to one, so it is left out and never guessed. So is an earlier row whose score or tier is not one this tool writes.
-- **The download.** `icp-account-scorer-changes.csv` has these columns: Matched on, Account, Change, Earlier score, Earlier tier, Score now, Tier now, Score change. Formula cells are made safe, as in the scored CSV.
+- **The download.** `icp-account-scorer-changes.csv` has these columns: Matched on, Account, Change, Earlier score, Earlier tier, Score now, Tier now, Score change. Formula cells are made safe, as in the scored CSV. A cell that starts with a plus sign is left as it is only when nothing but digits and spaces follow, as in +1 555 010 0199, or when it is a plain signed number. One with a hyphen, a dot or a bracket, as in +1-555-123-4567, gets a leading apostrophe.
 - It compares the scores saved in the earlier file with the scores on the page now. A change can come from the account's data, from an edit to the profile, or from both. The earlier file does not hold the profile it was scored with, so the page cannot say which.
 - The scored CSV itself has not changed: the same columns, in the same order.
 
@@ -291,7 +291,7 @@ Needs Node 20 or newer. No install step.
 node --test
 ```
 
-There are 884 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
+There are 924 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
 
 ## Files
 

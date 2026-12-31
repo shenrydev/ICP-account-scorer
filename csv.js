@@ -129,9 +129,12 @@
   function safeCell(value) {
     if (typeof value === "number" && isFinite(value)) return String(value);
     var text = value === null || value === undefined ? "" : String(value);
-    // A signed number or a phone number such as "+1 555 010 0199" has nothing
-    // in it that a spreadsheet could run, so it is left as it is.
-    if (/^[+-]\d[\d,]*(\.\d+)?$/.test(text) || /^\+\d[\d\s().-]*$/.test(text)) return text;
+    // A signed number, or a phone number written as a plus sign with only
+    // digits and spaces after it, such as "+1 555 010 0199", has nothing in
+    // it that a spreadsheet could work out, so it is left as it is. A hyphen,
+    // a dot or a bracket after the plus sign could be read as arithmetic,
+    // as in "+1-555-123-4567", so such a cell gets the apostrophe.
+    if (/^[+-]\d[\d,]*(\.\d+)?$/.test(text) || /^\+\d[\d ]*$/.test(text)) return text;
     return /^[=+\-@\t\r]/.test(text) ? "'" + text : text;
   }
 
