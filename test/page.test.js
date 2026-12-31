@@ -2224,3 +2224,34 @@ test("a link and a profile file written by the version before load to the same f
   filed.pick("profile-file", saved);
   check(filed);
 });
+
+test("on the page and in the changes download, a move to or from No score is Now scored or No longer scored, never a tier up or down", () => {
+  const profile = Object.assign(Rules.blankIcp(), {
+    missing: "skip",
+    criteria: [
+      { column: "fit", op: "oneof", role: "score", weight: 3, min: null, max: null, terms: ["yes"] },
+      { column: "size", op: "between", role: "score", weight: 1, min: 10, max: null, terms: [] },
+    ],
+  });
+  const page = openPage("#" + Share.encode(profile));
+  page.paste("company,fit,size\nBlank Then Checked,,\nScored Then Blank,yes,50\nSteady,yes,50\n");
+  page.click("save-csv");
+  assert.match(page.downloads[0].text, /\r\nBlank Then Checked,,,,No score,/);
+  page.pick("compare-file", page.downloads[0].text);
+  page.paste("company,fit,size\nBlank Then Checked,no,\nScored Then Blank,,\nSteady,yes,50\n");
+  assert.equal(
+    page.get("compare-headline").textContent,
+    "Matched on the column \"company\". 3 accounts are in both files: 0 moved up a tier, 0 moved down a tier, 0 changed score within a tier and 1 did not change. 1 account had no score and is scored now, and 1 account had a score and has none now. 0 accounts are new, and 0 accounts from the earlier file are missing now."
+  );
+  assert.deepEqual(cells(page, "compare-rows"), [
+    ["Blank Then Checked", "Now scored", "No score", "No score", "0", "Not a fit", ""],
+    ["Scored Then Blank", "No longer scored", "100", "A", "No score", "No score", ""],
+  ]);
+  page.click("compare-save");
+  assert.deepEqual(page.downloads[1].text.slice(1).split("\r\n").slice(0, 3), [
+    "Matched on,Account,Change,Earlier score,Earlier tier,Score now,Tier now,Score change",
+    "Blank Then Checked,Blank Then Checked,Now scored,,No score,0,Not a fit,",
+    "Scored Then Blank,Scored Then Blank,No longer scored,100,A,,No score,",
+  ]);
+  assert.doesNotMatch(page.downloads[1].text, /Tier up|Tier down/);
+});

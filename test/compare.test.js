@@ -105,7 +105,7 @@ test("a scored CSV in the shape this tool wrote before the missing data column s
 test("the example against its own scored CSV: all 60 accounts match and none has changed", () => {
   const out = compare();
   assert.equal(out.ok, true);
-  assert.deepEqual(out.counts, { up: 0, down: 0, score: 0, same: 60, added: 0, gone: 0, blankNow: 0, blankEarlier: 0, repeatedNow: 0, repeatedEarlier: 0, unreadable: 0, blockedNow: 0 });
+  assert.deepEqual(out.counts, { up: 0, down: 0, score: 0, same: 60, added: 0, gone: 0, blankNow: 0, blankEarlier: 0, repeatedNow: 0, repeatedEarlier: 0, unreadable: 0, blockedNow: 0, nowScored: 0, noLongerScored: 0 });
   assert.deepEqual(out.rows, []);
   assert.deepEqual(out.lines, ["Matched on the column \"company\". 60 accounts are in both files: 0 moved up a tier, 0 moved down a tier, 0 changed score within a tier and 60 did not change. 0 accounts are new, and 0 accounts from the earlier file are missing now."]);
 });
@@ -135,7 +135,7 @@ test("changes are listed tier moves first, then score moves, new and missing, la
   );
   assert.deepEqual(kinds(out), [["7", "up"], ["1", "up"], ["2", "down"], ["3", "score"], ["6", "added"], ["5", "gone"]]);
   assert.deepEqual(out.rows.map((entry) => entry.delta), [100, 75, -75, 25, null, null]);
-  assert.deepEqual(out.counts, { up: 2, down: 1, score: 1, same: 1, added: 1, gone: 1, blankNow: 0, blankEarlier: 0, repeatedNow: 0, repeatedEarlier: 0, unreadable: 0, blockedNow: 0 });
+  assert.deepEqual(out.counts, { up: 2, down: 1, score: 1, same: 1, added: 1, gone: 1, blankNow: 0, blankEarlier: 0, repeatedNow: 0, repeatedEarlier: 0, unreadable: 0, blockedNow: 0, nowScored: 0, noLongerScored: 0 });
   assert.equal(out.rows[4].beforeTier, "");
   assert.equal(out.rows[5].tier, "");
   assert.equal(out.rows[5].row, -1);
@@ -198,9 +198,12 @@ test("an account with no score is read from a blank score cell and the No score 
   const current = small([["1", "One", "yes", "50"], ["2", "Two", "", ""]]);
   const out = Compare.compare(Object.assign({ table: current, result: Rules.scoreAll(skip, current), nameIndex: 1, keyIndex: 0, earlier: read(text) }, TIERS));
   assert.deepEqual(out.rows.map((entry) => [entry.key, entry.kind, entry.beforeScore, entry.beforeTier, entry.score, entry.tier, entry.delta]), [
-    ["1", "up", null, "No score", 100, "A", null],
-    ["2", "down", 100, "A", null, "No score", null],
+    ["1", "nowScored", null, "No score", 100, "A", null],
+    ["2", "noLongerScored", 100, "A", null, "No score", null],
   ]);
+  // Neither is a move between tiers: "No score" is not a tier below Not a fit.
+  assert.deepEqual([out.counts.up, out.counts.down, out.counts.nowScored, out.counts.noLongerScored], [0, 0, 1, 1]);
+  assert.deepEqual(out.rows.map((entry) => entry.what), ["Now scored", "No longer scored"]);
 });
 
 test("the column to match on is an identifier when both files have one, or else the account name", () => {
@@ -310,4 +313,54 @@ test("the comparison file has no page, no request, no storage and nothing run as
   assert.doesNotMatch(code, /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bfetch\b|XMLHttpRequest|localStorage|\beval\b|new Function|innerHTML|JSON\.parse|require\s*\(/);
   assert.doesNotMatch(code, /apiKey|Math\.random|\bDate\b/);
   assert.equal(Backtest.MIN_GROUP, 5);
+});
+
+// ---- A move to or from "No score" ----
+
+// With missing data skipped: a blank cell is not checked, so an account with both cells blank has no score.
+const skipOne = Object.assign({}, one, { missing: "skip" });
+const pairSkip = (before, now) => {
+  const current = small(now);
+  return Compare.compare(Object.assign({ table: current, result: Rules.scoreAll(skipOne, current), nameIndex: 1, keyIndex: 0, earlier: read(scoredText(skipOne, small(before), { nameIndex: 1 })) }, TIERS));
+};
+
+test("an account that had no score and is Not a fit now is listed as Now scored, not as a tier up", () => {
+  const out = pairSkip([["1", "One", "", ""]], [["1", "One", "no", ""]]);
+  assert.deepEqual(out.rows.map((entry) => [entry.key, entry.kind, entry.what, entry.beforeScore, entry.beforeTier, entry.score, entry.tier, entry.delta]), [["1", "nowScored", "Now scored", null, "No score", 0, "Not a fit", null]]);
+  assert.deepEqual([out.counts.up, out.counts.down, out.counts.score, out.counts.same, out.counts.nowScored, out.counts.noLongerScored], [0, 0, 0, 0, 1, 0]);
+  assert.equal(out.compared, 1);
+  assert.deepEqual(Compare.buildCsvRows(out), [Compare.HEADERS, ["1", "One", "Now scored", "", "No score", 0, "Not a fit", ""]]);
+});
+
+test("every move to or from No score has its own kind, whatever the tier on the other side", () => {
+  const cells = { A: ["yes", "50"], "Not a fit": ["no", "5"], "No score": ["", ""] };
+  for (const from of Object.keys(cells)) {
+    for (const to of Object.keys(cells)) {
+      const out = pairSkip([["1", "One"].concat(cells[from])], [["1", "One"].concat(cells[to])]);
+      const want = from === to ? [] : from === "No score" ? ["nowScored"] : to === "No score" ? ["noLongerScored"] : from === "A" ? ["down"] : ["up"];
+      assert.deepEqual(out.rows.map((entry) => entry.kind), want, from + " to " + to);
+      assert.equal(out.compared, 1);
+      assert.equal(out.counts.up + out.counts.down + out.counts.score + out.counts.same + out.counts.nowScored + out.counts.noLongerScored, 1);
+    }
+  }
+});
+
+test("the counts in words name the accounts that are scored now and the ones that no longer are, and the numbers add up", () => {
+  const out = pairSkip(
+    [["1", "One", "", ""], ["2", "Two", "yes", "50"], ["3", "Three", "", ""], ["4", "Four", "no", "5"], ["5", "Five", "yes", "50"]],
+    [["1", "One", "no", ""], ["2", "Two", "", ""], ["3", "Three", "yes", ""], ["4", "Four", "yes", "50"], ["5", "Five", "yes", "50"]]
+  );
+  assert.equal(
+    out.lines[0],
+    "Matched on the column \"account id\". 5 accounts are in both files: 1 moved up a tier, 0 moved down a tier, 0 changed score within a tier and 1 did not change. 2 accounts had no score and are scored now, and 1 account had a score and has none now. 0 accounts are new, and 0 accounts from the earlier file are missing now."
+  );
+  // Tier moves first, then the accounts scored now, then the ones no longer scored.
+  assert.deepEqual(kinds(out), [["4", "up"], ["1", "nowScored"], ["3", "nowScored"], ["2", "noLongerScored"]]);
+  assert.deepEqual(Compare.KINDS, ["up", "down", "nowScored", "noLongerScored", "score", "added", "gone"]);
+  assert.deepEqual(Compare.KIND_LABELS, { up: "Tier up", down: "Tier down", nowScored: "Now scored", noLongerScored: "No longer scored", score: "Score changed, same tier", added: "New", gone: "Missing" });
+});
+
+test("with no move to or from No score, the counts in words are as they were", () => {
+  const out = pairSkip([["1", "One", "no", "5"]], [["1", "One", "yes", "50"]]);
+  assert.equal(out.lines[0], "Matched on the column \"account id\". 1 account is in both files: 1 moved up a tier, 0 moved down a tier, 0 changed score within a tier and 0 did not change. 0 accounts are new, and 0 accounts from the earlier file are missing now.");
 });

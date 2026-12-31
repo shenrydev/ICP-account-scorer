@@ -21,8 +21,11 @@
   // Column names that usually hold an identifier, most specific first.
   var ID_WORDS = ["account id", "accountid", "record id", "crm id", "company id", "account number", "id", "domain", "website"];
 
-  var KINDS = ["up", "down", "score", "added", "gone"];
-  var KIND_LABELS = { up: "Tier up", down: "Tier down", score: "Score changed, same tier", added: "New", gone: "Missing" };
+  // "No score" is not a tier below the others: an account with nothing to
+  // check has no tier at all. So a move to or from it is a kind of its
+  // own, and is never called a tier up or a tier down.
+  var KINDS = ["up", "down", "nowScored", "noLongerScored", "score", "added", "gone"];
+  var KIND_LABELS = { up: "Tier up", down: "Tier down", nowScored: "Now scored", noLongerScored: "No longer scored", score: "Score changed, same tier", added: "New", gone: "Missing" };
 
   var NOTE =
     "This sets the scores saved in the earlier file beside the scores on the page now. A change can come from the account's data, from an edit to the profile, or from both. " +
@@ -160,7 +163,7 @@
       return { ok: false, message: "The earlier file has no column with the same name as the one picked to match on. Pick a column that is in both files." };
     var earlierName = input.nameIndex >= 0 && input.nameIndex < table.headers.length ? findColumn(earlier.headers, table.headers[input.nameIndex]) : -1;
 
-    var counts = { up: 0, down: 0, score: 0, same: 0, added: 0, gone: 0, blankNow: 0, blankEarlier: 0, repeatedNow: 0, repeatedEarlier: 0, unreadable: 0, blockedNow: 0 };
+    var counts = { up: 0, down: 0, score: 0, same: 0, added: 0, gone: 0, blankNow: 0, blankEarlier: 0, repeatedNow: 0, repeatedEarlier: 0, unreadable: 0, blockedNow: 0, nowScored: 0, noLongerScored: 0 };
     var nowSeen = tally(table.rows, input.keyIndex);
     var earlierSeen = tally(earlier.rows, earlierKey);
 
@@ -218,7 +221,18 @@
       was.matched = true;
       var move = names.indexOf(was.tier) - names.indexOf(account.tier);
       var delta = was.score === null || account.score === null ? null : account.score - was.score;
-      var kind = move > 0 ? "up" : move < 0 ? "down" : was.score !== account.score ? "score" : "same";
+      var kind =
+        was.tier === input.noScore && account.tier !== input.noScore
+          ? "nowScored"
+          : was.tier !== input.noScore && account.tier === input.noScore
+            ? "noLongerScored"
+            : move > 0
+              ? "up"
+              : move < 0
+                ? "down"
+                : was.score !== account.score
+                  ? "score"
+                  : "same";
       counts[kind]++;
       if (kind !== "same") rows.push({ kind: kind, row: row, key: key, name: name, beforeScore: was.score, beforeTier: was.tier, score: account.score, tier: account.tier, delta: delta });
     });
@@ -231,7 +245,8 @@
       rows.push({ kind: "gone", row: -1, key: was.key, name: was.name, beforeScore: was.score, beforeTier: was.tier, score: null, tier: "", delta: null });
     });
 
-    // Tier moves first, then score moves, then new, then missing. Within a
+    // Tier moves first, then accounts scored now and no longer scored, then
+    // score moves, then new, then missing. Within a
     // kind the largest move in score comes first, then the order of the file.
     rows.forEach(function (entry, at) {
       entry.at = at;
@@ -247,10 +262,14 @@
       entry.what = KIND_LABELS[entry.kind];
     });
 
-    var compared = counts.up + counts.down + counts.score + counts.same;
+    var compared = counts.up + counts.down + counts.score + counts.same + counts.nowScored + counts.noLongerScored;
     var lines = [
       "Matched on the column \"" + keyName.slice(0, 60) + "\". " + plural(compared, "account is", "accounts are") + " in both files: " +
         counts.up + " moved up a tier, " + counts.down + " moved down a tier, " + counts.score + " changed score within a tier and " + counts.same + " did not change. " +
+        (counts.nowScored + counts.noLongerScored > 0
+          ? plural(counts.nowScored, "account", "accounts") + " had no score and " + (counts.nowScored === 1 ? "is" : "are") + " scored now, and " +
+            plural(counts.noLongerScored, "account", "accounts") + " had a score and " + (counts.noLongerScored === 1 ? "has" : "have") + " none now. "
+          : "") +
         plural(counts.added, "account is", "accounts are") + " new, and " + plural(counts.gone, "account", "accounts") + " from the earlier file " + (counts.gone === 1 ? "is" : "are") + " missing now.",
     ];
     var left = [];
