@@ -10,7 +10,7 @@ const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
-const scripts = ["csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
+const scripts = ["csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "compare.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
 const html = read("index.html");
 const Rules = require("../rules.js");
 const Share = require("../share.js");
@@ -1736,4 +1736,491 @@ test("the key is nowhere in the proposal, and accepting it sends nothing", async
   page.click("save-profile");
   page.click("copy-link");
   [page.copied.join("\n"), page.downloads.map((file) => file.text).join("\n")].forEach((text) => assert.ok(!text.includes("sk-test")));
+});
+
+// ---- The holdout check ----
+
+const Compare = require("../compare.js");
+const cells = (page, id) => page.get(id).children.map((row) => row.children.map((cell) => cell.textContent));
+
+test("the example shows the holdout check at the default share and seed, beside the same-accounts figure, and applies nothing", () => {
+  const page = withExample();
+  assert.equal(page.get("holdout").hidden, false);
+  assert.equal(page.get("holdout-body").hidden, false);
+  assert.deepEqual([page.get("holdout-share").value, page.get("holdout-seed").value], ["30", "1"]);
+  assert.equal(page.get("holdout-message").textContent, "With 30% held back and seed 1, the fit part is 33 accounts (11 won and 22 lost) and the test part is 14 accounts (5 won and 9 lost).");
+  assert.deepEqual(cells(page, "holdout-tier-rows"), [
+    ["A", "2 of 4 (50%), too small to read", "2 of 3 (67%), too small to read", "6 of 8 (75%)", "7 of 9 (78%)"],
+    ["B", "None", "0 of 3 (0%), too small to read", "4 of 7 (57%)", "3 of 5 (60%)"],
+    ["C", "1 of 3 (33%), too small to read", "1 of 1 (100%), too small to read", "2 of 7 (29%)", "2 of 8 (25%)"],
+    ["Not a fit", "2 of 7 (29%)", "2 of 7 (29%)", "4 of 25 (16%)", "4 of 25 (16%)"],
+  ]);
+  assert.deepEqual(cells(page, "holdout-weight-rows").map((row) => row.slice(0, 4)), [
+    ["industry is one of: Software, Fintech (must have)", "3", "3", "3 (no change)"],
+    ["employees is between 50 and 500", "3", "2.8", "1.5"],
+    ["country is one of: United States, Canada, United Kingdom", "2", "2.4", "2.9"],
+    ["tech used contains any of: Salesforce, HubSpot", "2", "2.6", "1.4"],
+    ["last funding year is at least 2022", "1", "0", "0"],
+    ["annual revenue band is not blank", "1", "1 (kept)", "1 (kept)"],
+  ]);
+  assert.match(page.get("holdout-verdict").textContent, /^In the test part, tier A has 4 accounts with an outcome with the weights in use and 3 with the fitted weights\. A group under 5 is too small to read, so this split says nothing either way about tier A\./);
+  assert.match(page.get("holdout-verdict").textContent, /tier A goes from 6 of 8 \(75%\) to 7 of 9 \(78%\)\. That figure is flattered by the fitting\. The test part's is not\.$/);
+  assert.equal(page.get("holdout-rule").textContent, Backtest.HOLDOUT_RULE);
+  assert.equal(page.get("holdout-shows").textContent, Backtest.HOLDOUT_SHOWS);
+  assert.deepEqual(page.get("holdout-limits").children.map((item) => item.textContent), Backtest.HOLDOUT_LIMITS);
+  // The existing same-accounts suggestion is still there, unchanged.
+  assert.equal(page.get("suggest-message").textContent, "A proposal for 4 weights, worked out from your own outcomes. It is not applied until you press the button.");
+  assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+  assert.equal(page.get("headline").textContent, "9 of 60");
+  assert.deepEqual(page.requests, []);
+  assert.deepEqual(page.replaced, []);
+});
+
+test("typing another seed gives another split of the same sizes, and the first seed gives the first split back", () => {
+  const page = withExample();
+  const first = JSON.stringify([cells(page, "holdout-tier-rows"), cells(page, "holdout-weight-rows")]);
+  page.type("holdout-seed", "3");
+  assert.equal(page.get("holdout-message").textContent, "With 30% held back and seed 3, the fit part is 33 accounts (11 won and 22 lost) and the test part is 14 accounts (5 won and 9 lost).");
+  assert.notEqual(JSON.stringify([cells(page, "holdout-tier-rows"), cells(page, "holdout-weight-rows")]), first);
+  // The same-accounts columns do not move with the seed.
+  assert.deepEqual(cells(page, "holdout-tier-rows").map((row) => row.slice(3)), [["6 of 8 (75%)", "7 of 9 (78%)"], ["4 of 7 (57%)", "3 of 5 (60%)"], ["2 of 7 (29%)", "2 of 8 (25%)"], ["4 of 25 (16%)", "4 of 25 (16%)"]]);
+  page.type("holdout-seed", "1");
+  assert.equal(JSON.stringify([cells(page, "holdout-tier-rows"), cells(page, "holdout-weight-rows")]), first);
+  // Typing a seed changes no weight and no score.
+  assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+  assert.equal(page.get("headline").textContent, "9 of 60");
+  assert.deepEqual(page.replaced, []);
+});
+
+test("a share that leaves either part too small is refused with the floors and the counts, and the button goes dead", () => {
+  const page = withExample();
+  page.type("holdout-share", "10");
+  assert.equal(page.get("holdout-body").hidden, true);
+  assert.equal(page.get("holdout-accept").disabled, true);
+  assert.equal(
+    page.get("holdout-message").textContent,
+    "No holdout check on this file. The fit part needs at least 30 accounts with an outcome, with at least 5 won and 5 lost. The test part needs at least 10, with at least 5 won and 5 lost. " +
+      "With 10% held back and seed 1, the fit part is 42 accounts (14 won and 28 lost) and the test part is 5 accounts (2 won and 3 lost)."
+  );
+  page.click("holdout-accept");
+  assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+  page.type("holdout-share", "40");
+  assert.match(page.get("holdout-message").textContent, /the fit part is 29 accounts \(10 won and 19 lost\)/);
+  assert.equal(page.get("holdout-body").hidden, true);
+  page.type("holdout-share", "30");
+  assert.equal(page.get("holdout-body").hidden, false);
+  assert.equal(page.get("holdout-accept").disabled, false);
+});
+
+for (const [id, text, message] of [
+  ["holdout-share", "9", "The share held back must be a whole number from 10 to 50."],
+  ["holdout-share", "51", "The share held back must be a whole number from 10 to 50."],
+  ["holdout-share", "", "The share held back must be a whole number from 10 to 50."],
+  ["holdout-share", "30.5", "The share held back must be a whole number from 10 to 50."],
+  ["holdout-share", "<img src=x onerror=alert(1)>", "The share held back must be a whole number from 10 to 50."],
+  ["holdout-seed", "-1", "The seed must be a whole number from 0 to 999999."],
+  ["holdout-seed", "1000000", "The seed must be a whole number from 0 to 999999."],
+  ["holdout-seed", "__proto__", "The seed must be a whole number from 0 to 999999."],
+  ["holdout-seed", "1e3", "The seed must be a whole number from 0 to 999999."],
+]) {
+  test(`${JSON.stringify(text.slice(0, 12))} typed as the ${id === "holdout-share" ? "share" : "seed"} is refused with a fixed message that repeats nothing typed`, () => {
+    const page = withExample();
+    page.type(id, text);
+    assert.equal(page.get("holdout-message").textContent, message);
+    assert.equal(page.get("holdout-message").className, "error");
+    assert.equal(page.get("holdout-body").hidden, true);
+    assert.equal(page.get("holdout-accept").disabled, true);
+    assert.equal(page.get("headline").textContent, "9 of 60");
+    page.type(id, id === "holdout-share" ? "30" : "1");
+    assert.equal(page.get("holdout-message").className, "body");
+    assert.equal(page.get("holdout-body").hidden, false);
+  });
+}
+
+test("the weights fitted on the fit part are applied only when their button is pressed", () => {
+  const page = withExample();
+  page.click("ai-preview");
+  assert.equal(page.get("ai-preview-box").hidden, false);
+  assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+  page.click("holdout-accept");
+  assert.deepEqual(weights(page), ["3", "1.5", "2.9", "1.4", "0", "1"]);
+  assert.equal(page.get("holdout-status").textContent, "4 weights changed to the ones fitted on the fit part. You can still edit any weight in step 2.");
+  // A preview made before the change is taken away.
+  assert.equal(page.get("ai-preview-box").hidden, true);
+  // The split is the same, the weights in use now match the fitted ones, and the button has nothing left to do.
+  assert.equal(page.get("holdout-message").textContent, "With 30% held back and seed 1, the fit part is 33 accounts (11 won and 22 lost) and the test part is 14 accounts (5 won and 9 lost).");
+  assert.deepEqual(cells(page, "holdout-weight-rows").map((row) => row[3]), ["3 (no change)", "1.5 (no change)", "2.9 (no change)", "1.4 (no change)", "0 (no change)", "1 (kept)"]);
+  assert.equal(page.get("holdout-accept").disabled, true);
+  const tiers = cells(page, "holdout-tier-rows");
+  tiers.forEach((row) => assert.equal(row[1], row[2]));
+  assert.deepEqual(page.requests, []);
+});
+
+test("with no outcome column there is no holdout check, and with too few outcomes it is refused", () => {
+  const page = withExample();
+  page.choose("outcome-column", "-1");
+  assert.equal(page.get("holdout").hidden, true);
+  page.choose("outcome-column", "7");
+  assert.equal(page.get("holdout").hidden, false);
+  const few = openPage();
+  few.paste("company,fit,outcome\n" + Array.from({ length: 12 }, (unused, i) => "Co " + i + "," + (i % 2 ? "yes" : "no") + "," + (i % 3 ? "Won" : "Lost")).join("\n"));
+  few.click("add-criterion");
+  few.type("c0-terms", "yes");
+  assert.equal(few.get("holdout").hidden, false);
+  assert.equal(few.get("holdout-body").hidden, true);
+  assert.match(few.get("holdout-message").textContent, /^No holdout check on this file\. The fit part needs at least 30 accounts with an outcome/);
+  assert.match(few.get("holdout-message").textContent, /the fit part is 9 accounts \(6 won and 3 lost\) and the test part is 3 accounts \(2 won and 1 lost\)\.$/);
+  assert.equal(few.get("holdout-accept").disabled, true);
+});
+
+test("Clear everything takes the holdout check away and puts the share and the seed back", () => {
+  const page = withExample();
+  page.type("holdout-seed", "77");
+  page.type("holdout-share", "25");
+  page.click("clear");
+  assert.equal(page.get("holdout").hidden, true);
+  assert.deepEqual([page.get("holdout-share").value, page.get("holdout-seed").value], ["30", "1"]);
+});
+
+test("hostile text in a criterion lands as plain text in the holdout check", () => {
+  const page = withExample();
+  const nasty = "<img src=x onerror=alert(1)>";
+  page.type("c1-min", "50");
+  page.get("c2-terms").value = nasty + ", United States";
+  page.get("c2-terms").fire("input");
+  const row = cells(page, "holdout-weight-rows").find((line) => line[0].includes(nasty));
+  assert.ok(row);
+  page.made.forEach((node) => {
+    Object.keys(node.attributes).forEach((name) => assert.ok(!String(node.attributes[name]).includes("onerror"), name));
+    assert.doesNotMatch(String(node.tagName), /img|script/i);
+  });
+});
+
+test("the share and the seed are not part of the profile: a link and a profile file made after changing them are the same as before", () => {
+  const page = withExample();
+  page.click("copy-link");
+  page.click("save-profile");
+  page.type("holdout-seed", "9");
+  page.type("holdout-share", "35");
+  page.click("copy-link");
+  page.click("save-profile");
+  assert.equal(page.copied[1], page.copied[0]);
+  assert.equal(page.downloads[1].text, page.downloads[0].text);
+  assert.doesNotMatch(page.copied[1], /seed|share|holdout/i);
+});
+
+// ---- What would move an account up a tier ----
+
+const upLines = (page, at) => page.rows()[at].children[0].children[2].children[1].children.map((item) => item.textContent);
+
+test("every account has a Move up a tier list under it, next to Why", () => {
+  const page = withExample();
+  assert.equal(page.rows().length, 50);
+  page.rows().forEach((row) => {
+    const first = row.children[0];
+    assert.deepEqual(first.children.map((child) => child.tagName), ["span", "details", "details"]);
+    assert.equal(first.children[1].children[0].textContent, "Why");
+    assert.equal(first.children[2].children[0].textContent, "Move up a tier");
+    assert.equal(first.children[2].children[0].tagName, "summary");
+  });
+  assert.match(page.get("accounts-note").textContent, /"Move up a tier" for what would lift it to the next tier/);
+});
+
+test("the example's accounts say what would lift each to the next tier, with the score it would give", () => {
+  const page = withExample();
+  assert.deepEqual(upLines(page, 0), ["Already in tier A, the top tier."]);
+  assert.equal(page.rows()[9].children[0].children[0].textContent, "Kestrelwood Data Systems");
+  assert.deepEqual(upLines(page, 9), [
+    "To reach tier A (a score of 80 or more), it would need any one of these:",
+    "1 criterion: tech used contains any of: Salesforce, HubSpot (not met now). The score would be 92, tier A.",
+    "1 criterion: last funding year is at least 2022 (not met now). The score would be 83, tier A.",
+    Rules.NEXT_NOTE,
+  ]);
+  assert.equal(page.rows()[27].children[0].children[0].textContent, "Quillfeather Health");
+  assert.deepEqual(upLines(page, 27), [
+    "To reach tier C (a score of 40 or more), it would need this:",
+    "1 criterion: industry is one of: Software, Fintech (must-have, not met now). The score would be 83, tier A.",
+    Rules.NEXT_NOTE,
+  ]);
+});
+
+test("the Move up a tier list follows the weights and the cut-offs as they are typed", () => {
+  const page = withExample();
+  page.type("tier-a", "95");
+  assert.deepEqual(upLines(page, 9).slice(0, 2), [
+    "To reach tier A (a score of 95 or more), it would need this:",
+    "2 criteria: tech used contains any of: Salesforce, HubSpot (not met now) and last funding year is at least 2022 (not met now). The score would be 100, tier A.",
+  ]);
+  page.type("tier-a", "80");
+  page.type("c4-weight", "0");
+  // With no weight on the funding year, only the other criterion is offered.
+  const lines = page.rows().map((row, at) => upLines(page, at)).filter((list) => /^To reach tier A/.test(list[0]));
+  assert.ok(lines.length > 0);
+  lines.forEach((list) => list.forEach((line) => assert.doesNotMatch(line, /criteri(on|a): .*last funding year/)));
+});
+
+test("hostile text in a criterion lands as plain text in the Move up a tier list", () => {
+  const page = withExample();
+  const nasty = "<script>alert(1)</script>";
+  page.get("c3-terms").value = nasty + ", [x](javascript:alert(2))";
+  page.get("c3-terms").fire("input");
+  const all = page.rows().map((row, at) => upLines(page, at).join(" ")).join(" ");
+  assert.ok(all.includes(nasty));
+  page.made.forEach((node) => {
+    assert.doesNotMatch(String(node.tagName), /^script$/i);
+    assert.equal(node.href === undefined || /^blob:/.test(node.href), true);
+  });
+});
+
+// ---- Changes since an earlier run ----
+
+// Loads the example, saves its scored CSV and hands it back as the earlier run.
+function withEarlier() {
+  const page = withExample();
+  page.click("save-csv");
+  page.pick("compare-file", page.downloads[0].text);
+  return page;
+}
+
+test("before an earlier file is picked the comparison shows nothing and the page makes no claim", () => {
+  const page = withExample();
+  assert.equal(page.get("compare-body").hidden, true);
+  assert.equal(page.get("compare-key-field").hidden, true);
+  assert.equal(page.get("compare-error").hidden, true);
+  page.click("compare-save");
+  assert.deepEqual(page.downloads, []);
+});
+
+test("the example's own scored CSV, picked as the earlier run, matches all 60 accounts with no change", () => {
+  const page = withEarlier();
+  assert.equal(page.get("compare-body").hidden, false);
+  assert.equal(page.get("compare-key-field").hidden, false);
+  assert.equal(page.get("compare-key").value, "0");
+  assert.equal(page.get("compare-headline").textContent, "Matched on the column \"company\". 60 accounts are in both files: 0 moved up a tier, 0 moved down a tier, 0 changed score within a tier and 60 did not change. 0 accounts are new, and 0 accounts from the earlier file are missing now.");
+  assert.equal(page.get("compare-shown").textContent, "No account changed, and none is new or missing.");
+  assert.equal(page.get("compare-note").textContent, Compare.NOTE);
+  assert.equal(page.get("compare-wrap").hidden, true);
+  assert.equal(page.get("compare-save").disabled, true);
+  assert.equal(page.get("compare-status").textContent, "Earlier file read: 60 accounts.");
+  assert.deepEqual(page.requests, []);
+});
+
+test("after the suggested weights are used, the comparison lists 2 accounts up a tier, 5 down and 25 with another score", () => {
+  const page = withEarlier();
+  page.click("suggest-accept");
+  assert.match(page.get("compare-headline").textContent, /60 accounts are in both files: 2 moved up a tier, 5 moved down a tier, 25 changed score within a tier and 28 did not change\. 0 accounts are new, and 0 accounts from the earlier file are missing now\.$/);
+  const rows = cells(page, "compare-rows");
+  assert.equal(rows.length, 32);
+  assert.deepEqual(rows.slice(0, 4), [
+    ["Emberglow Apps", "Tier up", "75", "B", "80", "A", "+5"],
+    ["Birchbark Ledger", "Tier up", "75", "B", "80", "A", "+5"],
+    ["Fennimore Capital Tech", "Tier down", "67", "B", "58", "C", "-9"],
+    ["Ravenscar Billing", "Tier down", "67", "B", "58", "C", "-9"],
+  ]);
+  assert.equal(page.get("compare-shown").textContent, "Showing all 32 changes, tier moves first.");
+  assert.equal(page.get("compare-save").disabled, false);
+});
+
+test("the changes download has its own fixed name, a byte order mark, a header and one line for each change", () => {
+  const page = withEarlier();
+  page.click("suggest-accept");
+  page.click("compare-save");
+  const file = page.downloads[1];
+  assert.equal(file.name, "icp-account-scorer-changes.csv");
+  assert.equal(file.text.charCodeAt(0), 0xfeff);
+  const lines = file.text.slice(1).split("\r\n");
+  assert.equal(lines.length, 33);
+  assert.equal(lines[0], "Matched on,Account,Change,Earlier score,Earlier tier,Score now,Tier now,Score change");
+  assert.equal(lines[1], "Emberglow Apps,Emberglow Apps,Tier up,75,B,80,A,5");
+  assert.equal(lines[3], "Fennimore Capital Tech,Fennimore Capital Tech,Tier down,67,B,58,C,-9");
+  assert.equal(page.get("compare-status").textContent, "Saved icp-account-scorer-changes.csv.");
+  // The scored CSV keeps its own name and its own shape.
+  page.click("save-csv");
+  assert.equal(page.downloads[2].name, "icp-account-scorer-results.csv");
+});
+
+test("new and missing accounts are listed when the file on the page is not the one that was scored earlier", () => {
+  const page = withEarlier();
+  const lines = Sample.TEXT.trim().split("\n");
+  page.paste(lines.slice(0, 41).join("\n") + "\nNewly Added Works,Software,120,Canada,$1M to $10M,HubSpot,2024,\n");
+  page.openLink("#" + Share.encode(EXAMPLE));
+  assert.match(page.get("compare-headline").textContent, /40 accounts are in both files: 0 moved up a tier, 0 moved down a tier, 0 changed score within a tier and 40 did not change\. 1 account is new, and 20 accounts from the earlier file are missing now\.$/);
+  const rows = cells(page, "compare-rows");
+  assert.equal(rows.length, 21);
+  assert.deepEqual(rows[0], ["Newly Added Works", "New", "", "", "100", "A", ""]);
+  assert.equal(rows[1][1], "Missing");
+  assert.deepEqual(rows[1].slice(4), ["", "", ""]);
+});
+
+test("the column to match on can be changed, and a column the earlier file lacks is refused in fixed words", () => {
+  const page = withEarlier();
+  page.choose("compare-key", "1");
+  // Industry is in both files but repeats, so nothing can be matched one to one.
+  assert.match(page.get("compare-headline").textContent, /^Matched on the column "industry"\. 0 accounts are in both files/);
+  assert.match(page.get("compare-left").textContent, /^Left out, because they cannot be matched one to one: /);
+  page.choose("compare-key", "0");
+  assert.match(page.get("compare-headline").textContent, /60 accounts are in both files/);
+  page.choose("compare-key", "99");
+  assert.equal(page.get("compare-error").textContent, "Pick the column to match accounts on.");
+  assert.equal(page.get("compare-body").hidden, true);
+  page.choose("compare-key", "__proto__");
+  assert.equal(page.get("compare-error").textContent, "Pick the column to match accounts on.");
+  page.choose("compare-key", "0");
+  assert.equal(page.get("compare-error").hidden, true);
+  assert.equal(page.get("compare-body").hidden, false);
+});
+
+test("a file that is not a scored CSV from this tool is refused, and an earlier good one stays in use", () => {
+  const page = withExample();
+  page.pick("compare-file", "name,size\nAcme,5\n");
+  assert.equal(page.get("compare-error").hidden, false);
+  assert.equal(page.get("compare-error").textContent, "That file has no \"ICP score\" and \"ICP tier\" columns, so it is not a scored CSV from this tool. Use a file saved with \"Download scored CSV\".");
+  assert.equal(page.get("compare-body").hidden, true);
+  page.click("save-csv");
+  page.pick("compare-file", page.downloads[0].text);
+  assert.equal(page.get("compare-error").hidden, true);
+  page.pick("compare-file", "<script>alert(1)</script>");
+  assert.match(page.get("compare-error").textContent, / The earlier file read before it is still in use\.$/);
+  assert.doesNotMatch(page.get("compare-error").textContent, /script/);
+  assert.equal(page.get("compare-body").hidden, false);
+  assert.equal(page.get("compare-file").value, "");
+});
+
+test("an earlier file that says it is too large is refused before it is read", () => {
+  const page = withExample();
+  page.pick("compare-file", "ICP score,ICP tier,company\n100,A,Yarrowgate Software\n", Csv.LIMITS.bytes + 1);
+  assert.match(page.get("compare-error").textContent, /^That file is over 5 MB\./);
+  assert.equal(page.get("compare-body").hidden, true);
+  assert.equal(page.get("compare-key-field").hidden, true);
+});
+
+test("Remove the earlier file takes the comparison away, and so does Clear everything", () => {
+  const page = withEarlier();
+  page.click("compare-remove");
+  assert.equal(page.get("compare-body").hidden, true);
+  assert.equal(page.get("compare-key-field").hidden, true);
+  assert.equal(page.get("compare-status").textContent, "Earlier file removed.");
+  page.pick("compare-file", page.downloads[0].text);
+  assert.equal(page.get("compare-body").hidden, false);
+  page.click("clear");
+  page.click("load-example");
+  assert.equal(page.get("compare-body").hidden, true);
+  assert.equal(page.get("compare-key-field").hidden, true);
+});
+
+test("the earlier file stays when another file of accounts is loaded, and the column to match on is guessed again", () => {
+  const page = withEarlier();
+  page.paste("Company,Industry\nYarrowgate Software,Software\nBrand New Co,Fintech\n");
+  page.click("add-criterion");
+  assert.equal(page.get("compare-key").value, "0");
+  assert.match(page.get("compare-headline").textContent, /^Matched on the column "Company"\. 1 account is in both files/);
+  assert.match(page.get("compare-headline").textContent, /1 account is new, and 59 accounts from the earlier file are missing now\.$/);
+});
+
+test("markup and formulas in an earlier file land as plain text on the page and are made safe in the download", () => {
+  const page = withExample();
+  const hostile =
+    "company,ICP score,ICP tier\r\n" +
+    '"<img src=x onerror=alert(1)>",80,A\r\n' +
+    '"=HYPERLINK(""http://evil.example"",""x"")",70,B\r\n' +
+    "@SUM(1+1),10,Not a fit\r\n" +
+    '"</td></tr><script>alert(2)</script>",55,C\r\n' +
+    "javascript:alert(3),41,C\r\n";
+  page.pick("compare-file", hostile);
+  assert.match(page.get("compare-headline").textContent, /60 accounts are new, and 5 accounts from the earlier file are missing now\.$/);
+  const rows = cells(page, "compare-rows");
+  assert.equal(rows.length, 65);
+  assert.deepEqual(rows.slice(60).map((row) => row[0]), ["<img src=x onerror=alert(1)>", '=HYPERLINK("http://evil.example","x")', "@SUM(1+1)", "</td></tr><script>alert(2)</script>", "javascript:alert(3)"]);
+  page.made.forEach((node) => {
+    assert.doesNotMatch(String(node.tagName), /^(img|script|a|iframe)$/i);
+    Object.keys(node.attributes).forEach((name) => {
+      assert.doesNotMatch(node.attributes[name], /onerror|javascript:|evil\.example/);
+    });
+  });
+  page.click("compare-save");
+  const file = page.downloads[0];
+  assert.equal(file.name, "icp-account-scorer-changes.csv");
+  Csv.parse(file.text).rows.forEach((line) => line.forEach((cell) => assert.doesNotMatch(cell, /^[=+@\t\r]/, cell)));
+  assert.ok(file.text.includes("'@SUM(1+1)"));
+  assert.ok(file.text.includes('"\'=HYPERLINK(""http://evil.example"",""x"")"'));
+  assert.deepEqual(page.requests, []);
+});
+
+test("the comparison never reaches a request, a link, a profile file or the scored CSV", async () => {
+  const page = withExample(() => anthropicOk(good));
+  const secret = "Earlier Only Holdings";
+  page.pick("compare-file", "company,ICP score,ICP tier\r\n" + secret + ",80,A\r\n");
+  assert.ok(cells(page, "compare-rows").some((row) => row[0] === secret));
+  page.type("api-key", KEY);
+  page.click("ai-preview");
+  assert.doesNotMatch(page.get("ai-preview-body").value, /Earlier Only/);
+  page.click("ai-send");
+  await page.settle();
+  assert.equal(page.requests.length, 10);
+  page.requests.forEach((request) => assert.doesNotMatch(request.init.body, /Earlier Only/));
+  page.click("copy-link");
+  page.click("save-profile");
+  page.click("save-csv");
+  page.click("copy-summary");
+  assert.doesNotMatch(page.copied.join("\n"), /Earlier Only/);
+  page.downloads.forEach((file) => assert.doesNotMatch(file.text, /Earlier Only/));
+  // The key is in none of the three new parts of the page, and in no download.
+  page.click("compare-save");
+  page.downloads.forEach((file) => assert.ok(!file.text.includes(KEY)));
+  assert.ok(!page.everything().includes(KEY));
+});
+
+test("the three additions make no request, whatever is pressed", () => {
+  const page = withEarlier();
+  page.type("holdout-seed", "5");
+  page.type("holdout-share", "25");
+  page.click("holdout-accept");
+  page.click("suggest-accept");
+  page.choose("compare-key", "3");
+  page.click("compare-save");
+  page.click("compare-remove");
+  assert.deepEqual(page.requests, []);
+  assert.deepEqual(page.replaced, []);
+  assert.equal(page.location.hash, "");
+});
+
+// ---- Links, files and downloads made before these additions ----
+
+test("a link and a profile file written by the version before load to the same figures, and the downloads are the same text", () => {
+  // The example's profile as the 0.2.0 code wrote it into a link.
+  const OLD_LINK =
+    "icp=WzEsIkV4YW1wbGU6IG1pZC1zaXplIHNvZnR3YXJlIGFuZCBmaW50ZWNoIiwiV2Ugc2VsbCBhIHNhbGVzIG9wZXJhdGlvbnMgcHJvZHVjdC4gT3VyIGJlc3QgY3VzdG9tZXJzIGFyZSBzb2Z0d2FyZSBhbmQgZmludGVjaCBjb21wYW5pZXMgd2l0aCA1MCB0byA1MDAgZW1wbG95ZWVzIGluIHRoZSBVbml0ZWQgU3RhdGVzLCBDYW5hZGEgb3IgdGhlIFVuaXRlZCBLaW5nZG9tLCB0aGF0IGFscmVhZHkgcnVuIGEgQ1JNIGFuZCByYWlzZWQgbW9uZXkgcmVjZW50bHkuIiwiZmFpbCIsIm5vdGZpdCIsMzksWzgwLDYwLDQwXSxbWyJpbmR1c3RyeSIsIm9uZW9mIiwibXVzdCIsMyxudWxsLG51bGwsWyJTb2Z0d2FyZSIsIkZpbnRlY2giXV0sWyJlbXBsb3llZXMiLCJiZXR3ZWVuIiwic2NvcmUiLDMsNTAsNTAwLFtdXSxbImNvdW50cnkiLCJvbmVvZiIsInNjb3JlIiwyLG51bGwsbnVsbCxbIlVuaXRlZCBTdGF0ZXMiLCJDYW5hZGEiLCJVbml0ZWQgS2luZ2RvbSJdXSxbInRlY2ggdXNlZCIsImNvbnRhaW5zIiwic2NvcmUiLDIsbnVsbCxudWxsLFsiU2FsZXNmb3JjZSIsIkh1YlNwb3QiXV0sWyJsYXN0IGZ1bmRpbmcgeWVhciIsImJldHdlZW4iLCJzY29yZSIsMSwyMDIyLG51bGwsW11dLFsiYW5udWFsIHJldmVudWUgYmFuZCIsIm5vdGJsYW5rIiwic2NvcmUiLDEsbnVsbCxudWxsLFtdXSxbInRlY2ggdXNlZCIsImNvbnRhaW5zIiwiZGlzcXVhbGlmeSIsMCxudWxsLG51bGwsWyJTcHJlYWRzaGVldHMgb25seSJdXV1d";
+  // A plain sum over the characters, so the whole text is pinned without holding it here.
+  const sum = (text) => {
+    let total = 0;
+    for (let i = 0; i < text.length; i++) total = (total * 31 + text.charCodeAt(i)) >>> 0;
+    return total;
+  };
+  const check = (page) => {
+    assert.equal(page.get("results-note").textContent, "60 accounts scored against 7 criteria: 9 A, 9 B, 9 C, 33 Not a fit.");
+    assert.match(page.get("backtest-verdict").textContent, /^Tier A won 6 of 8 \(75%\)\./);
+    assert.deepEqual(weights(page), ["3", "3", "2", "2", "1", "1"]);
+    page.click("save-csv");
+    const csv = page.downloads[page.downloads.length - 1].text;
+    // The length and the sum of the scored CSV and the summary as the 0.2.0 code wrote them for the example.
+    assert.equal(csv.charCodeAt(0), 0xfeff);
+    assert.deepEqual([csv.length - 1, sum(csv.slice(1))], [26151, 1382773546]);
+    assert.equal(csv.slice(1).split("\r\n")[0], "company,industry,employees,country,annual revenue band,tech used,last funding year,outcome,ICP score,ICP tier,Criteria met,Criteria not met,Missing fields,Notes,Criteria not checked,Backtest outcome");
+    page.click("copy-summary");
+    const summary = page.copied[page.copied.length - 1];
+    assert.deepEqual([summary.length, sum(summary)], [6196, 27515624]);
+  };
+  const linked = openPage("#" + OLD_LINK);
+  linked.paste(Sample.TEXT);
+  check(linked);
+  linked.click("copy-link");
+  assert.equal(linked.copied[linked.copied.length - 1], PAGE_URL + "#" + OLD_LINK);
+  // The profile file: its length and sum as the 0.2.0 code wrote it, then loaded into a fresh page.
+  linked.click("save-profile");
+  const saved = linked.downloads[linked.downloads.length - 1].text;
+  assert.deepEqual([saved.length, sum(saved)], [2035, 3902132807]);
+  const filed = openPage();
+  filed.paste(Sample.TEXT);
+  filed.pick("profile-file", saved);
+  check(filed);
 });

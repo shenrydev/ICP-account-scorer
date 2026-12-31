@@ -305,6 +305,115 @@
             </div>
           </div>
 
+          <div id="holdout" hidden>
+            <h3 id="holdout-title">Holdout check: fit the weights on one part, test on the other</h3>
+            <p class="help" id="holdout-help">
+              The accounts with an outcome are split into a fit part and a test part. The weights are
+              worked out on the fit part alone, by the same rule as above, and the tiers they give are
+              then counted on the test part. The split is repeatable: the same file, share and seed
+              always give the same two parts. It is arithmetic in the page, with no model.
+            </p>
+            <div class="settings no-print">
+              <div class="field">
+                <label for="holdout-share">Share held back for the test part, in percent (10 to 50)</label>
+                <input id="holdout-share" type="number" min="10" max="50" step="1" value="30" inputmode="numeric" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="holdout-seed">Seed for the split (0 to 999999)</label>
+                <input id="holdout-seed" type="number" min="0" max="999999" step="1" value="1" inputmode="numeric" autocomplete="off" />
+              </div>
+            </div>
+            <p class="body" id="holdout-message"></p>
+            <div id="holdout-body">
+              <div class="table-wrap" id="holdout-tier-wrap" tabindex="0" role="region" aria-labelledby="holdout-title">
+                <table id="holdout-tier-table" class="backtest" aria-labelledby="holdout-title">
+                  <thead>
+                    <tr>
+                      <th scope="col">Tier</th>
+                      <th scope="col" class="wrap">Test part, weights in use</th>
+                      <th scope="col" class="wrap">Test part, weights fitted on the fit part</th>
+                      <th scope="col" class="wrap">All accounts, weights in use</th>
+                      <th scope="col" class="wrap">All accounts, weights fitted on all of them (same accounts)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="holdout-tier-rows"></tbody>
+                </table>
+              </div>
+              <p class="body" id="holdout-verdict"></p>
+              <div class="table-wrap" id="holdout-weight-wrap" tabindex="0" role="region" aria-label="Weights fitted on the fit part">
+                <table id="holdout-weight-table" class="backtest">
+                  <caption>Weights fitted on the fit part</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col" class="wrap">Criterion</th>
+                      <th scope="col">Weight now</th>
+                      <th scope="col">Fitted on all accounts</th>
+                      <th scope="col">Fitted on the fit part</th>
+                      <th scope="col" class="wrap">The arithmetic on the fit part</th>
+                    </tr>
+                  </thead>
+                  <tbody id="holdout-weight-rows"></tbody>
+                </table>
+              </div>
+              <p class="help" id="holdout-rule"></p>
+              <p class="help" id="holdout-shows"></p>
+              <p class="help warn" id="holdout-limits-title">What this does not show:</p>
+              <ul class="plain" id="holdout-limits"></ul>
+              <div class="actions no-print">
+                <button type="button" id="holdout-accept" class="button">Use the weights fitted on the fit part</button>
+                <span id="holdout-status" class="help" role="status"></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="compare">
+            <h3 id="compare-title">Changes since an earlier run</h3>
+            <p class="help" id="compare-help">
+              Pick a scored CSV that this tool saved earlier, and the page lists the accounts whose
+              tier or score is different now, the new accounts and the missing ones. The file is read
+              here in the page and is not uploaded. It is kept in memory until you remove it, press
+              "Clear everything" or reload.
+            </p>
+            <div class="settings no-print">
+              <div class="field">
+                <label for="compare-file">Earlier scored CSV from this tool</label>
+                <input id="compare-file" type="file" accept=".csv,text/csv" aria-describedby="compare-help" />
+              </div>
+              <div class="field" id="compare-key-field" hidden>
+                <label for="compare-key">Match accounts on this column (an ID if you have one)</label>
+                <select id="compare-key"></select>
+              </div>
+            </div>
+            <p id="compare-error" class="error" role="alert" hidden></p>
+            <div id="compare-body" hidden>
+              <p class="body" id="compare-headline"></p>
+              <p class="help" id="compare-left"></p>
+              <p class="help" id="compare-note"></p>
+              <div class="table-wrap" id="compare-wrap" tabindex="0" role="region" aria-labelledby="compare-title">
+                <table id="compare-table" class="backtest" aria-labelledby="compare-title">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="wrap">Account</th>
+                      <th scope="col">Change</th>
+                      <th scope="col">Earlier score</th>
+                      <th scope="col">Earlier tier</th>
+                      <th scope="col">Score now</th>
+                      <th scope="col">Tier now</th>
+                      <th scope="col">Score change</th>
+                    </tr>
+                  </thead>
+                  <tbody id="compare-rows"></tbody>
+                </table>
+              </div>
+              <p class="help" id="compare-shown"></p>
+              <div class="actions no-print">
+                <button type="button" id="compare-save" class="button">Download the changes as CSV</button>
+                <button type="button" id="compare-remove" class="button">Remove the earlier file</button>
+                <span id="compare-status" class="help" role="status"></span>
+              </div>
+            </div>
+          </div>
+
           <h3 id="accounts-title">Every account</h3>
           <p class="help" id="accounts-note"></p>
           <div class="table-wrap" id="accounts-wrap" tabindex="0" role="region" aria-labelledby="accounts-title">
@@ -464,6 +573,27 @@
             least 5 won and 5 lost, and nothing changes unless you press the button.
           </li>
           <li>
+            <strong>Holdout check.</strong> Optional, with the suggested weights. The accounts with
+            an outcome are split into a fit part and a test part by a fixed rule started from a seed
+            you set. The weights are worked out on the fit part alone, and the win rate of each tier
+            is then counted on the test part, beside the figure for weights fitted and counted on
+            the same accounts. It needs at least 30 accounts with an outcome in the fit part, with
+            at least 5 won and 5 lost, and at least 10 in the test part, with at least 5 won and 5
+            lost. Under that it is refused, with the counts.
+          </li>
+          <li>
+            <strong>Move up a tier.</strong> Under each account, the page lists the smallest sets
+            of criteria it does not meet now that would lift it to the next tier if they were met,
+            using the weights and cut-offs in use. A failed must-have is in every set, and a
+            disqualifier it matches has to stop matching first. Rules only, with no model.
+          </li>
+          <li>
+            <strong>Changes since an earlier run.</strong> Optional. Accounts in a scored CSV saved
+            earlier are matched to the accounts on the page by one column you pick, without regard
+            to capitals or extra spaces. A value that is blank, or in more than one row, cannot be
+            matched one to one, so those accounts are left out and counted.
+          </li>
+          <li>
             <strong>Missing data.</strong> For each criterion, the page counts the accounts it
             could not check and why: the file has no column for it, the cell is blank, or the cell
             holds text where a number is needed.
@@ -489,6 +619,19 @@
           <li>
             Suggested weights are fitted to the same accounts the backtest counts, which flatters
             the backtest. Check them against accounts that were not used before you rely on them.
+          </li>
+          <li>
+            The holdout check tests the weights on accounts they were not fitted to, but the test
+            part is small, comes from the same file, and changes with the seed. It is not a check
+            on accounts from anywhere else.
+          </li>
+          <li>
+            "Move up a tier" is arithmetic on your own weights. It does not say an account can
+            change, and a criterion on a column the file does not have cannot be met from this file.
+          </li>
+          <li>
+            The comparison with an earlier run cannot tell a change in an account's data from a
+            change in the profile. The earlier file does not hold the profile it was scored with.
           </li>
           <li>AI mode sends at most 50 accounts in one run, a few at a time, and costs whatever your provider charges.</li>
           <li>A model can be wrong, can be steered by text in a cell, and may answer differently each time.</li>
@@ -517,6 +660,7 @@
     <script src="share.js"></script>
     <script src="profile.js"></script>
     <script src="backtest.js"></script>
+    <script src="compare.js"></script>
     <script src="report.js"></script>
     <script src="ai.js"></script>
     <script src="net.js"></script>

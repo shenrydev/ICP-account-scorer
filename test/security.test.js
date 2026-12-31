@@ -7,7 +7,7 @@ const vm = require("node:vm");
 
 const root = path.join(__dirname, "..");
 const read = (name) => fs.readFileSync(path.join(root, name), "utf8");
-const scripts = ["guard.js", "csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
+const scripts = ["guard.js", "csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "compare.js", "report.js", "ai.js", "net.js", "chart.js", "app.js"];
 const html = read("index.html");
 const Rules = require("../rules.js");
 const Share = require("../share.js");
@@ -300,14 +300,16 @@ test("the profile file is built from the profile alone, and read by one function
   assert.match(code, /if \(text\.length > MAX_BYTES\) return refuse\(TOO_BIG\);[\s\S]*JSON\.parse\(text\)/);
 });
 
-test("a file is only read when the user picks one, in two places, and an oversized one is not read at all", () => {
+test("a file is only read when the user picks one, in three places, and an oversized one is not read at all", () => {
   const app = read("app.js");
-  assert.equal(app.match(/new FileReader\(\)/g).length, 2);
-  assert.equal(app.match(/\.readAsText\(file\)/g).length, 2);
+  // The accounts, a profile file, and an earlier scored CSV to compare with.
+  assert.equal(app.match(/new FileReader\(\)/g).length, 3);
+  assert.equal(app.match(/\.readAsText\(file\)/g).length, 3);
+  assert.match(app, /if \(file\.size > Csv\.LIMITS\.bytes\) \{[^}]*showError\("compare-error", [^}]*return;\s*\}\s*var reader = new FileReader\(\);/);
   assert.doesNotMatch(app, /readAsDataURL|readAsArrayBuffer|readAsBinaryString|\.arrayBuffer\(|\.stream\(|webkitRelativePath|showOpenFilePicker|DataTransfer|["']drop["']/);
   assert.match(app, /if \(file\.size > Profile\.MAX_BYTES\) \{[^}]*showError\("profile-error", Profile\.TOO_BIG\);\s*return;\s*\}\s*var reader = new FileReader\(\);/);
   const inputs = [...html.matchAll(/<input[^>]*type="file"[^>]*>/g)].map((m) => m[0]);
-  assert.equal(inputs.length, 2);
+  assert.equal(inputs.length, 3);
   inputs.forEach((input) => assert.doesNotMatch(input, /multiple|webkitdirectory|capture|\sname=/));
 });
 
@@ -347,6 +349,89 @@ test("the page states the rule, the floor and the warning for suggested weights 
   for (const text of [flat, Backtest.SUGGEST_RULE]) assert.doesNotMatch(text, /statistically|significant|proven|optimal weights|machine learning/i);
 });
 
+test("the holdout check is worked out from the scores, the outcomes and the weights, and only its button applies its weights", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Backtest\.holdout\(/g).length, 1);
+  const call = app.slice(app.indexOf("function runHoldout()"), app.indexOf("// The accounts on the page beside the earlier scored file"));
+  assert.match(call, /share: byId\("holdout-share"\)\.value,\s*seed: byId\("holdout-seed"\)\.value,/);
+  assert.match(call, /rescore: function \(weights\) \{\s*return Rules\.scoreAll\(Rules\.withWeights\(icp, weights\), table\);\s*\},/);
+  assert.doesNotMatch(call, /Key|aiResults|Net\.|Ai\.|earlier/);
+  // The scores for other weights are made from a copy. The profile is written in one place only.
+  assert.equal(app.match(/Rules\.withWeights\(/g).length, 1);
+  assert.equal(app.match(/function applyWeights\(rows\)/g).length, 1);
+  assert.equal(app.match(/applyWeights\(/g).length, 3);
+  assert.match(app, /var count = applyWeights\(suggestion\.rows\);/);
+  assert.match(app, /var count = applyWeights\(holdout\.rows\);/);
+  assert.equal(app.match(/acceptHoldout/g).length, 2);
+  assert.match(app, /byId\("holdout-accept"\)\.addEventListener\("click", acceptHoldout\);/);
+  assert.match(app, /function acceptHoldout\(\) \{\s*if \(holdout === null \|\| !holdout\.ok \|\| holdout\.changes === 0\) return;/);
+  // The share and the seed are read where the check is run and put back on Clear. They go nowhere else.
+  assert.equal(app.match(/byId\("holdout-share"\)/g).length, 2);
+  assert.equal(app.match(/byId\("holdout-seed"\)/g).length, 2);
+  for (const name of ["net.js", "ai.js", "share.js", "profile.js", "report.js"]) assert.doesNotMatch(read(name), /holdout|HOLDOUT|withWeights|nextTier/, name);
+});
+
+test("the page states the floors of the holdout check and what it does not show, in fixed words", () => {
+  const flat = html.replace(/\s+/g, " ");
+  const Backtest = require("../backtest.js");
+  assert.match(
+    flat,
+    new RegExp(
+      "It needs at least " + Backtest.SUGGEST_MIN + " accounts with an outcome in the fit part, with at least " + Backtest.SUGGEST_MIN_SIDE + " won and " + Backtest.SUGGEST_MIN_SIDE +
+        " lost, and at least " + Backtest.HOLDOUT.minTest + " in the test part, with at least " + Backtest.MIN_GROUP + " won and " + Backtest.MIN_GROUP + " lost\\. Under that it is refused, with the counts\\."
+    )
+  );
+  assert.match(flat, /The split is repeatable: the same file, share and seed always give the same two parts\. It is arithmetic in the page, with no model\./);
+  assert.match(flat, /the test part is small, comes from the same file, and changes with the seed\. It is not a check on accounts from anywhere else\./);
+  assert.match(flat, new RegExp('<input id="holdout-share" type="number" min="' + Backtest.HOLDOUT.minShare + '" max="' + Backtest.HOLDOUT.maxShare + '" step="1" value="' + Backtest.HOLDOUT.share + '"'));
+  assert.match(flat, new RegExp('<input id="holdout-seed" type="number" min="0" max="' + Backtest.HOLDOUT.maxSeed + '" step="1" value="' + Backtest.HOLDOUT.seed + '"'));
+  for (const text of [flat, Backtest.HOLDOUT_RULE, Backtest.HOLDOUT_SHOWS, Backtest.HOLDOUT_LIMITS.join(" ")]) assert.doesNotMatch(text, /statistically|significant|proven|optimal weights|machine learning|validated/i);
+});
+
+test("what would move an account up a tier is worked out from the profile and that account's own checks, with no model", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Rules\.nextTier\(/g).length, 1);
+  assert.match(app, /var next = Rules\.nextTier\(icp, account\);/);
+  assert.equal(Rules.nextTier.length, 2);
+  const rules = read("rules.js");
+  const code = rules.slice(rules.indexOf("// ---- What would move an account up a tier"), rules.indexOf("  var api = {"));
+  assert.doesNotMatch(code, /Math\.random|\bDate\b|apiKey|\bkey\b/i);
+  const flat = html.replace(/\s+/g, " ");
+  assert.match(flat, /using the weights and cut-offs in use\. A failed must-have is in every set, and a disqualifier it matches has to stop matching first\. Rules only, with no model\./);
+  assert.match(flat, /It does not say an account can change/);
+});
+
+test("an earlier scored CSV goes through the CSV reader and one checking function, and the comparison is given no key and no way out", () => {
+  const app = read("app.js");
+  assert.equal(app.match(/Compare\.readEarlier\(/g).length, 1);
+  assert.match(app, /var read = Compare\.readEarlier\(Csv\.parse\(text, \{ maxColumns: Compare\.MAX_COLUMNS \}\)\);\s*if \(!read\.ok\) \{\s*showError\("compare-error", /);
+  assert.equal(app.match(/Compare\.compare\(/g).length, 1);
+  assert.match(app, /return Compare\.compare\(\{ table: table, result: result, nameIndex: nameIndex, keyIndex: matchColumn, earlier: earlier, tiers: Rules\.TIERS, noScore: Rules\.NO_SCORE \}\);/);
+  assert.equal(app.match(/loadEarlierText\(/g).length, 2);
+  const code = read("compare.js");
+  assert.doesNotMatch(code, /apiKey|Math\.random|\bDate\b|JSON\.parse/);
+  // Values from a file are kept in lists made with no inherited names, under a name that starts with a space.
+  assert.equal(code.match(/Object\.create\(null\)/g).length, 3);
+  assert.equal(code.match(/var value = " " \+ /g).length, 3);
+  assert.deepEqual([...new Set(code.match(/\b\w+\[value\]/g))].sort(), ["before[value]", "earlierSeen[value]", "nowSeen[value]", "seen[value]", "unreadable[value]"]);
+  assert.doesNotMatch(code.replace(/Object\.create\(null\)/g, ""), /=\s*\{\s*\}\s*;/);
+  for (const name of ["net.js", "ai.js", "share.js", "profile.js", "report.js", "backtest.js", "rules.js"]) assert.doesNotMatch(read(name), /\bCompare\b|IcpScorerCompare/, name);
+  // The earlier file is not part of a link, a profile file, the scored CSV, the summary or a request.
+  const context = app.slice(app.indexOf("function context()"), app.indexOf("// Counts the win rate by tier"));
+  assert.doesNotMatch(context, /earlier|comparison|holdout/);
+  const plan = app.slice(app.indexOf("function buildPlan()"), app.indexOf("function invalidatePreview()"));
+  assert.doesNotMatch(plan, /earlier|comparison|holdout/);
+});
+
+test("the page says the earlier file is read here and kept only in memory, and what the comparison cannot tell", () => {
+  const flat = html.replace(/\s+/g, " ");
+  assert.match(flat, /The file is read here in the page and is not uploaded\. It is kept in memory until you remove it, press "Clear everything" or reload\./);
+  assert.match(flat, /The comparison with an earlier run cannot tell a change in an account's data from a change in the profile\./);
+  assert.match(flat, /A value that is blank, or in more than one row, cannot be matched one to one, so those accounts are left out and counted\./);
+  const input = html.match(/<input id="compare-file"[^>]*>/)[0];
+  assert.match(input, /type="file" accept="\.csv,text\/csv"/);
+});
+
 test("the missing data report is built from the scores alone", () => {
   const app = read("app.js");
   assert.equal(app.match(/Rules\.missingReport\(/g).length, 1);
@@ -372,7 +457,7 @@ test("typing never changes the address, so nothing typed ends up in browser hist
 });
 
 test("only the page script, the chart and the frame guard touch the page", () => {
-  ["csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "report.js", "ai.js"].forEach((name) => {
+  ["csv.js", "rules.js", "sample.js", "share.js", "profile.js", "backtest.js", "compare.js", "report.js", "ai.js"].forEach((name) => {
     assert.doesNotMatch(read(name), /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bhistory\b/, name);
   });
   assert.doesNotMatch(read("net.js"), /\bdocument\b|\bwindow\b|\bnavigator\b|\blocation\b|\bhistory\b/);
@@ -395,7 +480,7 @@ test("the only attributes a script sets are a fixed, harmless few", () => {
   assert.doesNotMatch(read("app.js"), /setAttribute\(\s*[^"]/);
 });
 
-test("the only link a script makes is to a file it just built, saved under one of two fixed names", () => {
+test("the only link a script makes is to a file it just built, saved under one of three fixed names", () => {
   const app = read("app.js");
   assert.deepEqual(app.match(/\.href = [^;]+;/g), [".href = url;"]);
   assert.match(app, /var url = URL\.createObjectURL\(blob\);/);
@@ -403,8 +488,11 @@ test("the only link a script makes is to a file it just built, saved under one o
   assert.match(app, /var CSV_NAME = "icp-account-scorer-results\.csv";/);
   assert.match(app, /var PROFILE_NAME = Profile\.FILE_NAME;/);
   assert.match(read("profile.js"), /var FILE_NAME = "icp-account-scorer-profile\.json";/);
-  // The helper, and one call for each of the two files. Both names are constants.
-  assert.equal(app.match(/saveFile\(/g).length, 3);
+  assert.match(app, /var CHANGES_NAME = Compare\.FILE_NAME;/);
+  assert.match(read("compare.js"), /var FILE_NAME = "icp-account-scorer-changes\.csv";/);
+  // The helper, and one call for each of the three files. Every name is a constant.
+  assert.equal(app.match(/saveFile\(/g).length, 4);
+  assert.match(app, /saveFile\("\\ufeff" \+ Csv\.serialize\(Compare\.buildCsvRows\(comparison\)\), "text\/csv;charset=utf-8", CHANGES_NAME, /);
   assert.equal(app.match(/new Blob\(/g).length, 1);
   assert.match(app, /link\.download = fileName;/);
   assert.match(app, /saveFile\("\\ufeff" \+ Csv\.serialize\(rows\), "text\/csv;charset=utf-8", CSV_NAME, /);
@@ -460,6 +548,7 @@ test("the list of files in the project is pinned", () => {
     "app.js",
     "backtest.js",
     "chart.js",
+    "compare.js",
     "csv.js",
     "guard.js",
     "index.html",
@@ -475,6 +564,7 @@ test("the list of files in the project is pinned", () => {
     "style.css",
     "test/ai.test.js",
     "test/backtest.test.js",
+    "test/compare.test.js",
     "test/csv.test.js",
     "test/net.test.js",
     "test/page.test.js",
@@ -545,11 +635,12 @@ test("every control on the page has a label, and every button has words on it", 
   const ids = [...html.matchAll(/<(?:input|select|textarea)\b[^>]*\sid="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(ids, [
     "file", "paste", "name-column", "outcome-column", "icp-name", "missing", "must-mode", "cap", "tier-a", "tier-b", "tier-c", "profile-file", "copy-text",
+    "holdout-share", "holdout-seed", "compare-file", "compare-key",
     "provider", "model", "api-key", "icp-description", "ai-select", "ai-count", "ai-preview-body",
   ]);
   ids.forEach((id) => assert.match(html, new RegExp(`<label for="${id}"`), `${id} has no label`));
   const buttons = [...html.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)];
-  assert.equal(buttons.length, 15);
+  assert.equal(buttons.length, 18);
   buttons.forEach((m) => {
     assert.ok(m[1].trim().length > 3, m[0]);
     assert.match(m[0], /type="button"/);

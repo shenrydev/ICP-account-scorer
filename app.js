@@ -11,6 +11,7 @@
   var Share = window.IcpScorerShare;
   var Profile = window.IcpScorerProfile;
   var Backtest = window.IcpScorerBacktest;
+  var Compare = window.IcpScorerCompare;
   var Report = window.IcpScorerReport;
   var Ai = window.IcpScorerAi;
   var Net = window.IcpScorerNet;
@@ -18,6 +19,7 @@
 
   var CSV_NAME = "icp-account-scorer-results.csv";
   var PROFILE_NAME = Profile.FILE_NAME;
+  var CHANGES_NAME = Compare.FILE_NAME;
   // How many accounts the table shows at first, and adds each time.
   var PAGE = 50;
 
@@ -42,6 +44,14 @@
   var missing = null;
   // The weights the backtest suggests, from Backtest.suggestWeights.
   var suggestion = null;
+  // The holdout check, from Backtest.holdout: weights fitted on one part of
+  // the accounts with an outcome and counted on the other.
+  var holdout = null;
+  // The earlier scored file, from Compare.readEarlier, the column of the
+  // file on the page that accounts are matched on, and the comparison.
+  var earlier = null;
+  var matchColumn = -1;
+  var comparison = null;
 
   // The AI mode. `aiResults` and `aiNotes` hold one entry for each row.
   var aiResults = [];
@@ -157,6 +167,7 @@
     sortKey = "rank";
     sortUp = true;
     setOutcomeColumn(Backtest.guessColumn(table.headers));
+    matchColumn = earlier === null ? -1 : Compare.guessKey(table.headers, earlier.headers, nameIndex);
     renderLoad();
     renderEditor();
     recompute();
@@ -519,11 +530,53 @@
     );
   }
 
+  // The positions of the criteria that check the outcome column itself.
+  function circularList() {
+    var circular = [];
+    icp.criteria.forEach(function (criterion, index) {
+      if (Rules.incompleteReason(criterion) === "" && Rules.matchHeader(table.headers, criterion.column) === outcomeIndex) circular.push(index);
+    });
+    return circular;
+  }
+
+  // The holdout check: the same rule as the suggestion, fitted on one part
+  // of the accounts and counted on the other. Arithmetic only: nothing is
+  // sent, and the scores it works out for other weights stay in this call.
+  function runHoldout() {
+    if (suggestion === null) return null;
+    var circular = circularList();
+    return Backtest.holdout({
+      result: result,
+      table: table,
+      index: outcomeIndex,
+      won: outcomeList("won"),
+      lost: outcomeList("lost"),
+      options: { tiers: Rules.TIERS, noScore: Rules.NO_SCORE, circular: circular.length > 0 },
+      weights: icp.criteria.map(function (criterion) {
+        return criterion.weight;
+      }),
+      circular: circular,
+      share: byId("holdout-share").value,
+      seed: byId("holdout-seed").value,
+      rescore: function (weights) {
+        return Rules.scoreAll(Rules.withWeights(icp, weights), table);
+      },
+    });
+  }
+
+  // The accounts on the page beside the earlier scored file, when one is loaded.
+  function runComparison() {
+    if (earlier === null || result === null || result.usable === 0) return null;
+    return Compare.compare({ table: table, result: result, nameIndex: nameIndex, keyIndex: matchColumn, earlier: earlier, tiers: Rules.TIERS, noScore: Rules.NO_SCORE });
+  }
+
   function recompute() {
     result = table === null ? null : Rules.scoreAll(icp, table);
     missing = result === null ? null : Rules.missingReport(result);
     backtest = runBacktest();
     suggestion = runSuggestion();
+    holdout = runHoldout();
+    comparison = runComparison();
     if (!aiColumnsTouched) renderAiColumns();
     renderResults();
     updatePlanNote();
@@ -671,19 +724,160 @@
     });
   }
 
-  // Puts the suggested weights into the profile. Only this, on a press of
-  // the button, ever changes a weight the user did not type.
+  // Puts the suggested weights into the profile. Only this and the holdout's
+  // button below, on a press, ever change a weight the user did not type.
   function acceptSuggestion() {
     if (suggestion === null || !suggestion.ok || suggestion.changes === 0) return;
+    var count = applyWeights(suggestion.rows);
+    changed(true);
+    setStatus("suggest-status", plural(count, "weight", "weights") + " changed. The scores and the backtest now use them. You can still edit any weight in step 2.");
+  }
+
+  // The one place a proposed weight is written into the profile.
+  function applyWeights(rows) {
     var count = 0;
-    suggestion.rows.forEach(function (row) {
+    rows.forEach(function (row) {
       var criterion = icp.criteria[row.index];
       if (!criterion || !row.changed || !validWeight(String(row.suggested))) return;
       criterion.weight = row.suggested;
       count++;
     });
+    return count;
+  }
+
+  // Puts the weights fitted on the fit part into the profile, on a press.
+  function acceptHoldout() {
+    if (holdout === null || !holdout.ok || holdout.changes === 0) return;
+    var count = applyWeights(holdout.rows);
     changed(true);
-    setStatus("suggest-status", plural(count, "weight", "weights") + " changed. The scores and the backtest now use them. You can still edit any weight in step 2.");
+    setStatus("holdout-status", plural(count, "weight", "weights") + " changed to the ones fitted on the fit part. You can still edit any weight in step 2.");
+  }
+
+  // The holdout check: the split, the tiers on the test part beside the
+  // same-accounts figure, the fitted weights and what it does not show.
+  function renderHoldout() {
+    var box = byId("holdout");
+    var tierBody = byId("holdout-tier-rows");
+    var weightBody = byId("holdout-weight-rows");
+    var limits = byId("holdout-limits");
+    empty(tierBody);
+    empty(weightBody);
+    empty(limits);
+    box.hidden = holdout === null;
+    if (holdout === null) return;
+    byId("holdout-body").hidden = !holdout.ok;
+    byId("holdout-accept").disabled = !holdout.ok || holdout.changes === 0;
+    byId("holdout-message").className = !holdout.ok && holdout.invalid ? "error" : "body";
+    if (!holdout.ok) {
+      byId("holdout-message").textContent = holdout.message;
+      return;
+    }
+    byId("holdout-message").textContent = holdout.splitText;
+    holdout.tiers.forEach(function (row) {
+      addRow(tierBody, [row.tier, row.testNow, row.testFitted, row.allNow, row.allFitted], "wrap");
+    });
+    byId("holdout-verdict").textContent = holdout.verdict;
+    holdout.weights.forEach(function (row) {
+      addRow(
+        weightBody,
+        [
+          row.label + (row.role === "must" ? " (must have)" : ""),
+          String(row.current),
+          row.all === null ? "None" : String(row.all) + (row.allKind === "compared" ? "" : " (kept)"),
+          String(row.suggested) + (row.kind === "compared" ? (row.changed ? "" : " (no change)") : " (kept)"),
+          row.math,
+        ],
+        "wrap",
+        "wrap"
+      );
+    });
+    byId("holdout-rule").textContent = holdout.rule;
+    byId("holdout-shows").textContent = holdout.shows;
+    holdout.limits.forEach(function (line) {
+      limits.appendChild(make("li", "", line));
+    });
+  }
+
+  // ---- Changes since an earlier run -------------------------------------
+
+  // Takes the text of an earlier scored CSV. It goes through the same CSV
+  // reader as a file of accounts, and then every cell is only ever compared
+  // as text or placed on the page as plain text. A refused file changes nothing.
+  function loadEarlierText(text) {
+    var read = Compare.readEarlier(Csv.parse(text, { maxColumns: Compare.MAX_COLUMNS }));
+    if (!read.ok) {
+      showError("compare-error", read.message + (earlier === null ? "" : " The earlier file read before it is still in use."));
+      return false;
+    }
+    hideError("compare-error");
+    earlier = read;
+    matchColumn = table === null ? -1 : Compare.guessKey(table.headers, earlier.headers, nameIndex);
+    recompute();
+    setStatus("compare-status", "Earlier file read: " + plural(earlier.rows.length, "account", "accounts") + ".");
+    return true;
+  }
+
+  function removeEarlier() {
+    earlier = null;
+    matchColumn = -1;
+    comparison = null;
+    byId("compare-file").value = "";
+    hideError("compare-error");
+  }
+
+  function renderComparison() {
+    var body = byId("compare-rows");
+    empty(body);
+    var select = byId("compare-key");
+    byId("compare-key-field").hidden = earlier === null;
+    byId("compare-body").hidden = comparison === null || !comparison.ok;
+    if (earlier === null) {
+      empty(select);
+      return;
+    }
+    fillSelect(
+      select,
+      (matchColumn === -1 ? [["-1", "Pick a column"]] : []).concat(
+        table.headers.map(function (header, index) {
+          return [String(index), header];
+        })
+      ),
+      String(matchColumn)
+    );
+    if (comparison === null) return;
+    if (!comparison.ok) {
+      showError("compare-error", comparison.message);
+      return;
+    }
+    hideError("compare-error");
+    byId("compare-headline").textContent = comparison.lines[0];
+    byId("compare-left").textContent = comparison.lines.slice(1).join(" ");
+    byId("compare-note").textContent = comparison.note;
+    byId("compare-wrap").hidden = comparison.rows.length === 0;
+    comparison.rows.slice(0, Compare.SHOWN).forEach(function (entry) {
+      var label = entry.name !== "" && entry.name.toLowerCase() !== entry.key.toLowerCase() ? cut(entry.name, 80) + " (" + cut(entry.key, 60) + ")" : cut(entry.key, 80);
+      addRow(
+        body,
+        [
+          label,
+          entry.what,
+          entry.kind === "added" ? "" : entry.beforeScore === null ? "No score" : String(entry.beforeScore),
+          entry.beforeTier,
+          entry.kind === "gone" ? "" : entry.score === null ? "No score" : String(entry.score),
+          entry.tier,
+          Compare.deltaText(entry.delta),
+        ],
+        "",
+        "wrap"
+      );
+    });
+    byId("compare-shown").textContent =
+      comparison.rows.length === 0
+        ? "No account changed, and none is new or missing."
+        : comparison.rows.length > Compare.SHOWN
+          ? "Showing the first " + Compare.SHOWN + " of " + comparison.rows.length + " changes, tier moves first. The download has every one."
+          : "Showing all " + plural(comparison.rows.length, "change", "changes") + ", tier moves first.";
+    byId("compare-save").disabled = comparison.rows.length === 0;
   }
 
   function anyAi() {
@@ -818,6 +1012,17 @@
       if (extra !== "") list.appendChild(make("li", "why-note", extra + "."));
       why.appendChild(list);
       first.appendChild(why);
+      // What would lift it to the next tier, from the weights and cut-offs in use.
+      var up = make("details", "why");
+      up.appendChild(make("summary", "", "Move up a tier"));
+      var upList = make("ul", "why-list");
+      var next = Rules.nextTier(icp, account);
+      next.lines.forEach(function (text, at) {
+        upList.appendChild(make("li", at === 0 ? "why-note" : "why-notmet", text));
+      });
+      if (next.kind === "options" || next.kind === "none") upList.appendChild(make("li", "why-note", Rules.NEXT_NOTE));
+      up.appendChild(upList);
+      first.appendChild(up);
       line.appendChild(first);
 
       line.appendChild(make("td", "score", account.score === null ? "No score" : String(account.score)));
@@ -841,7 +1046,7 @@
     more.hidden = shown >= rows.length;
     byId("shown-status").textContent = "Showing " + Math.min(shown, rows.length) + " of " + rows.length + ".";
     byId("accounts-note").textContent =
-      "Best first. Press a column name to sort by it, and \"Why\" under an account for each criterion." +
+      "Best first. Press a column name to sort by it, \"Why\" under an account for each criterion, and \"Move up a tier\" for what would lift it to the next tier." +
       (showAi ? " The AI columns are advisory and sit next to the rules score, never in place of it." : "");
     byId("ai-stale").hidden = !aiResults.some(Boolean);
   }
@@ -855,6 +1060,7 @@
     if (!any) {
       byId("backtest").hidden = true;
       byId("suggest").hidden = true;
+      byId("holdout").hidden = true;
       byId("results-empty").textContent =
         table === null
           ? "Load accounts and add a criterion to see scores. There is nothing to show yet."
@@ -875,6 +1081,8 @@
     renderMissing();
     renderBacktest();
     renderSuggestion();
+    renderHoldout();
+    renderComparison();
     renderAccounts();
   }
 
@@ -915,7 +1123,7 @@
   }
 
   // The download is built in the browser and saved straight to the device,
-  // always under one of the two fixed names above.
+  // always under one of the three fixed names above.
   function saveFile(text, type, fileName, doneMessage, statusId) {
     try {
       var blob = new Blob([text], { type: type });
@@ -1240,6 +1448,9 @@
     table = null;
     nameIndex = -1;
     setOutcomeColumn(-1);
+    removeEarlier();
+    byId("holdout-share").value = String(Backtest.HOLDOUT.share);
+    byId("holdout-seed").value = String(Backtest.HOLDOUT.seed);
     icp = Rules.blankIcp();
     result = null;
     columnNotes = {};
@@ -1337,6 +1548,50 @@
 
   byId("add-criterion").addEventListener("click", addCriterion);
   byId("suggest-accept").addEventListener("click", acceptSuggestion);
+  byId("holdout-accept").addEventListener("click", acceptHoldout);
+  ["holdout-share", "holdout-seed"].forEach(function (id) {
+    byId(id).addEventListener("input", function () {
+      holdout = runHoldout();
+      renderHoldout();
+    });
+  });
+
+  byId("compare-file").addEventListener("change", function (event) {
+    var file = event.target.files && event.target.files[0];
+    if (!file) return;
+    event.target.value = "";
+    if (file.size > Csv.LIMITS.bytes) {
+      // An oversized file is refused before it is read.
+      showError("compare-error", "That file is over 5 MB. It is not a scored CSV this tool could have written from a file it accepts.");
+      return;
+    }
+    var reader = new FileReader();
+    reader.onload = function () {
+      // The text stays in this page. It is compared here and sent nowhere.
+      loadEarlierText(String(reader.result));
+    };
+    reader.onerror = function () {
+      showError("compare-error", "That file could not be read.");
+    };
+    reader.readAsText(file);
+  });
+
+  byId("compare-key").addEventListener("change", function () {
+    var position = Number(byId("compare-key").value);
+    matchColumn = table !== null && Math.floor(position) === position && position >= 0 && position < table.headers.length ? position : -1;
+    recompute();
+  });
+
+  byId("compare-remove").addEventListener("click", function () {
+    removeEarlier();
+    recompute();
+    setStatus("compare-status", "Earlier file removed.");
+  });
+
+  byId("compare-save").addEventListener("click", function () {
+    if (comparison === null || !comparison.ok || comparison.rows.length === 0) return;
+    saveFile("\ufeff" + Csv.serialize(Compare.buildCsvRows(comparison)), "text/csv;charset=utf-8", CHANGES_NAME, "Saved " + CHANGES_NAME + ".", "compare-status");
+  });
 
   byId("save-profile").addEventListener("click", saveProfile);
 
