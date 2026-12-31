@@ -582,6 +582,231 @@
     return { criteria: criteria, accounts: rows, affected: affected, checks: checks, total: accounts.length };
   }
 
+  // ---- What would move an account up a tier ------------------------------
+  //
+  // For one scored account: the criteria it does not meet now that, if met,
+  // would lift it to the next tier, smallest set first. Rules only: the
+  // weights and the cut-offs in use, and the same arithmetic as the score.
+
+  // The most sets listed for one account, and the most combinations tried.
+  var NEXT_OPTIONS = 3;
+  var NEXT_BUDGET = 4000;
+  var NEXT_NOTE =
+    "Worked out from the weights and cut-offs in use and nothing else. It says what the arithmetic needs. It does not say the account can change, or that it should.";
+
+  // A copy of a profile with other weights, by position. A weight that is
+  // not a number from 0 to the limit leaves that criterion as it is.
+  function withWeights(icp, weights) {
+    return {
+      name: icp.name,
+      description: icp.description,
+      missing: icp.missing,
+      mustMode: icp.mustMode,
+      cap: icp.cap,
+      tiers: { a: icp.tiers.a, b: icp.tiers.b, c: icp.tiers.c },
+      criteria: icp.criteria.map(function (criterion, index) {
+        var weight = Array.isArray(weights) ? weights[index] : undefined;
+        var ok = typeof weight === "number" && isFinite(weight) && weight >= 0 && weight <= LIMITS.weight;
+        return { column: criterion.column, op: criterion.op, role: criterion.role, weight: ok ? weight : criterion.weight, min: criterion.min, max: criterion.max, terms: criterion.terms.slice() };
+      }),
+    };
+  }
+
+  // The score and the tier an account would have if the criteria at the
+  // positions in `flipped` were met, and, with `cleared`, if no disqualifier
+  // matched. `details` is the list scoreAccount returns. With nothing
+  // flipped and nothing cleared it gives the score the account has.
+  function whatIf(icp, details, flipped, cleared) {
+    var total = 0;
+    var earned = 0;
+    var mustFailed = 0;
+    var disqualified = 0;
+    details.forEach(function (detail) {
+      var met = detail.outcome === "met";
+      if (detail.role === "disqualify") {
+        if (met && !cleared) disqualified++;
+        return;
+      }
+      if (flipped.indexOf(detail.index) !== -1) met = true;
+      else if (detail.outcome === "missing" && icp.missing === "skip") return;
+      total += detail.weight;
+      if (met) earned += detail.weight;
+      else if (detail.role === "must") mustFailed++;
+    });
+    var raw = total > 0 ? Math.round((100 * earned) / total) : null;
+    if (disqualified > 0) return { score: 0, tier: "Not a fit" };
+    if (mustFailed > 0) {
+      var limit = icp.mustMode === "cap" ? icp.cap : Math.max(0, icp.tiers.c - 1);
+      var score = Math.min(raw === null ? 0 : raw, limit);
+      return { score: score, tier: icp.mustMode === "cap" ? tierFor(score, icp.tiers) : "Not a fit" };
+    }
+    return { score: raw, tier: tierFor(raw, icp.tiers) };
+  }
+
+  // What a criterion is now, in a few words.
+  function nowText(detail) {
+    return detail.outcome === "notmet" ? "not met now" : MISSING_REASON_LABELS[detail.reason] + " now";
+  }
+
+  function joinAnd(list) {
+    if (list.length <= 1) return list.join("");
+    return list.slice(0, -1).join(", ") + " and " + list[list.length - 1];
+  }
+
+  // `account` is one entry of what scoreAll returns. Returns
+  //   kind      "top", "noscore", "none" or "options"
+  //   from, to  the tier it is in and the next one up
+  //   cutoff    the lowest score of that next tier
+  //   blockers  the disqualifiers it matches now, which must stop matching
+  //   alone     with blockers: the score and tier once they no longer match
+  //   options   [{ items: [{ index, label, now }], score, tier }], smallest first
+  //   more      how many further sets of the last size listed were found
+  //   partial   true when the search stopped before it had tried every set
+  //   lines     the same in plain words, for the page
+  function nextTier(icp, account) {
+    var out = { kind: "options", from: account.tier, to: "", cutoff: null, blockers: [], alone: null, options: [], more: 0, partial: false, lines: [] };
+    if (account.tier === NO_SCORE) {
+      out.kind = "noscore";
+      out.lines = ["No criterion could be checked for this account, so it has no tier to move up from. Fill in its missing fields first."];
+      return out;
+    }
+    var rank = tierRank(account.tier);
+    if (rank === 0) {
+      out.kind = "top";
+      out.lines = ["Already in tier A, the top tier."];
+      return out;
+    }
+    out.to = TIERS[rank - 1];
+    out.cutoff = icp.tiers[out.to.toLowerCase()];
+    out.blockers = account.disqualified.slice();
+    var cleared = out.blockers.length > 0;
+    var reaches = function (outcome) {
+      return tierRank(outcome.tier) <= rank - 1;
+    };
+
+    // The criteria that could change the answer: not met or not checked now,
+    // and either weighted or a must-have. Must-haves first, then by weight.
+    var candidates = account.details.filter(function (detail) {
+      return detail.role !== "disqualify" && detail.outcome !== "met" && (detail.weight > 0 || detail.role === "must");
+    });
+    candidates.sort(function (a, b) {
+      return (b.role === "must") - (a.role === "must") || b.weight - a.weight || a.index - b.index;
+    });
+    var positions = candidates.map(function (detail) {
+      return detail.index;
+    });
+    var head = "To reach tier " + out.to + " (a score of " + out.cutoff + " or more)";
+    var first = cleared
+      ? "it would first have to stop matching " + (out.blockers.length === 1 ? "the disqualifier " : "the disqualifiers ") + joinAnd(out.blockers) + "."
+      : "";
+
+    var best = whatIf(icp, account.details, positions, cleared);
+    if (!reaches(best)) {
+      out.kind = "none";
+      out.lines = [
+        head + ": no set of criteria gets it there with the weights in use. With every criterion met it would " +
+          (best.score === null ? "have no score." : "score " + best.score + ", tier " + best.tier + "."),
+      ];
+      return out;
+    }
+    if (cleared) {
+      var alone = whatIf(icp, account.details, [], true);
+      out.alone = alone;
+      if (reaches(alone)) {
+        out.lines = [head + ", " + first + " That alone would put it at " + alone.score + ", tier " + alone.tier + "."];
+        return out;
+      }
+    }
+
+    // A failed must-have that makes the account Not a fit is in every set.
+    var forced = [];
+    var free = [];
+    candidates.forEach(function (detail) {
+      if (detail.role === "must" && icp.mustMode !== "cap") forced.push(detail.index);
+      else free.push(detail.index);
+    });
+
+    // Sets are tried smallest first. A set that holds a smaller set already
+    // found is not listed: the smaller one is enough.
+    var found = [];
+    var tried = 0;
+    var lastSize = 0;
+    function holdsFound(picked) {
+      return found.some(function (entry) {
+        return entry.extra.every(function (index) {
+          return picked.indexOf(index) !== -1;
+        });
+      });
+    }
+    function walk(start, size, picked) {
+      if (out.partial) return;
+      if (picked.length === size) {
+        if (holdsFound(picked)) return;
+        if (tried >= NEXT_BUDGET) {
+          out.partial = true;
+          return;
+        }
+        tried++;
+        var outcome = whatIf(icp, account.details, forced.concat(picked), cleared);
+        if (reaches(outcome)) {
+          found.push({ extra: picked.slice(), score: outcome.score, tier: outcome.tier, size: forced.length + size });
+          lastSize = size;
+        }
+        return;
+      }
+      for (var i = start; i <= free.length - (size - picked.length) && !out.partial; i++) walk(i + 1, size, picked.concat([free[i]]));
+    }
+    for (var size = 0; size <= free.length && !out.partial && found.length < NEXT_OPTIONS; size++) {
+      if (size === 0 && forced.length === 0) continue;
+      walk(0, size, []);
+    }
+    // If the search ran out before it found a set, one that works is built
+    // by adding the heaviest criteria one at a time. It may not be the smallest.
+    if (found.length === 0) {
+      var grown = [];
+      for (var g = 0; g < free.length; g++) {
+        grown.push(free[g]);
+        var outcome = whatIf(icp, account.details, forced.concat(grown), cleared);
+        if (reaches(outcome)) {
+          found.push({ extra: grown, score: outcome.score, tier: outcome.tier, size: forced.length + grown.length });
+          break;
+        }
+      }
+    }
+
+    var byIndex = {};
+    candidates.forEach(function (detail) {
+      byIndex[detail.index] = detail;
+    });
+    var listed = found.slice(0, NEXT_OPTIONS);
+    out.more = found.filter(function (entry, at) {
+      return at >= NEXT_OPTIONS && entry.extra.length === lastSize;
+    }).length;
+    out.options = listed.map(function (entry) {
+      var items = forced.concat(entry.extra).map(function (index) {
+        var detail = byIndex[index];
+        return { index: index, label: detail.label, now: nowText(detail), must: detail.role === "must" };
+      });
+      return { items: items, score: entry.score, tier: entry.tier };
+    });
+    out.lines.push(head + ", " + (cleared ? first + " Then it would need " : "it would need ") + (out.options.length === 1 && out.more === 0 && !out.partial ? "this:" : "any one of these:"));
+    out.options.forEach(function (option) {
+      out.lines.push(
+        (option.items.length === 1 ? "1 criterion: " : option.items.length + " criteria: ") +
+          joinAnd(
+            option.items.map(function (item) {
+              return item.label + " (" + (item.must ? "must-have, " : "") + item.now + ")";
+            })
+          ) +
+          ". The score would be " + option.score + ", tier " + option.tier + "."
+      );
+    });
+    if (out.more > 0) out.lines.push("And " + out.more + " more " + (out.more === 1 ? "set" : "sets") + " of the same size.");
+    if (out.partial)
+      out.lines.push("The search stopped after " + NEXT_BUDGET + " sets, so there may be others, and a smaller one may exist.");
+    return out;
+  }
+
   var api = {
     OPS: OPS,
     OP_LABELS: OP_LABELS,
@@ -617,6 +842,12 @@
     scoreAccount: scoreAccount,
     scoreAll: scoreAll,
     missingReport: missingReport,
+    NEXT_OPTIONS: NEXT_OPTIONS,
+    NEXT_BUDGET: NEXT_BUDGET,
+    NEXT_NOTE: NEXT_NOTE,
+    withWeights: withWeights,
+    whatIf: whatIf,
+    nextTier: nextTier,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.IcpScorerRules = api;

@@ -644,3 +644,252 @@ test("hostile column names and values cannot become a reason or a counter in the
   report.accounts.forEach((entries) => entries.forEach((entry) => assert.ok(Rules.MISSING_REASONS.includes(entry.reason))));
   assert.deepEqual(Object.keys(report.criteria[0]), ["index", "label", "column", "role", "nocolumn", "blank", "unreadable", "missing", "total"]);
 });
+
+// ---- What would move an account up a tier ----
+
+const exampleTable = Csv.parse(Sample.TEXT);
+const exampleIcp = Rules.normalizeIcp(Sample.ICP);
+const exampleResult = Rules.scoreAll(exampleIcp, exampleTable);
+const exampleNext = (name) => {
+  const row = exampleTable.rows.findIndex((cells) => cells[0] === name);
+  return Rules.nextTier(exampleIcp, exampleResult.accounts[row]);
+};
+// A profile of "is yes" checks on columns a, b, c and so on, with these weights.
+const yes = (weights, over) => icpOf(weights.map((weight, i) => crit(Object.assign({ column: "abcdefghijklmnopqrstuvwxyz"[i], op: "oneof", terms: ["yes"], weight }, (over || {})[i]))));
+const letters = (count) => "abcdefghijklmnopqrstuvwxyz".slice(0, count).split("");
+const upOf = (icp, cells) => Rules.nextTier(icp, score(icp, letters(cells.length), cells));
+
+test("with nothing changed, the what-if arithmetic gives every example account the score and tier it has", () => {
+  exampleResult.accounts.forEach((account) => {
+    assert.deepEqual(Rules.whatIf(exampleIcp, account.details, [], false), { score: account.score, tier: account.tier });
+  });
+});
+
+test("the what-if arithmetic agrees with a real rescore under every setting", () => {
+  const cells = ["yes", "no", "", "no", "yes"];
+  for (const missing of Rules.MISSING) {
+    for (const mustMode of Rules.MUST_MODES) {
+      const icp = Object.assign(yes([3, 2, 2, 1, 0], { 1: { role: "must" }, 4: { role: "disqualify" } }), { missing, mustMode, cap: 55 });
+      const account = score(icp, letters(5), cells);
+      // Every set of the three criteria that are not met, with and without the disqualifier.
+      for (let bits = 0; bits < 8; bits++) {
+        for (const cleared of [false, true]) {
+          const flipped = [1, 2, 3].filter((index, at) => bits & (1 << at));
+          const changed = cells.map((cell, index) => (flipped.includes(index) ? "yes" : index === 4 && cleared ? "no" : cell));
+          const real = score(icp, letters(5), changed);
+          assert.deepEqual(Rules.whatIf(icp, account.details, flipped, cleared), { score: real.score, tier: real.tier }, `${missing} ${mustMode} ${bits} ${cleared}`);
+        }
+      }
+    }
+  }
+});
+
+test("an account in tier A is told it is in the top tier, and one with no score that it has no tier", () => {
+  const top = exampleNext("Yarrowgate Software");
+  assert.equal(top.kind, "top");
+  assert.deepEqual(top.lines, ["Already in tier A, the top tier."]);
+  assert.deepEqual(top.options, []);
+  const icp = Object.assign(yes([1, 1]), { missing: "skip" });
+  const none = upOf(icp, ["", ""]);
+  assert.equal(none.kind, "noscore");
+  assert.deepEqual(none.lines, ["No criterion could be checked for this account, so it has no tier to move up from. Fill in its missing fields first."]);
+});
+
+test("the example's tier B account is one criterion from tier A, with the score each would give", () => {
+  const next = exampleNext("Kestrelwood Data Systems");
+  assert.equal(next.from, "B");
+  assert.equal(next.to, "A");
+  assert.equal(next.cutoff, 80);
+  assert.deepEqual(next.lines, [
+    "To reach tier A (a score of 80 or more), it would need any one of these:",
+    "1 criterion: tech used contains any of: Salesforce, HubSpot (not met now). The score would be 92, tier A.",
+    "1 criterion: last funding year is at least 2022 (not met now). The score would be 83, tier A.",
+  ]);
+  assert.deepEqual(next.options.map((option) => [option.items.map((item) => item.index), option.score, option.tier]), [[[3], 92, "A"], [[4], 83, "A"]]);
+});
+
+test("every set listed really lifts the account when its cells are changed to meet it", () => {
+  const icp = yes([5, 3, 2, 2, 1, 1]);
+  const cells = ["no", "no", "yes", "no", "", "no"];
+  const account = score(icp, letters(6), cells);
+  assert.equal(account.tier, "Not a fit");
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.to, "C");
+  assert.ok(next.options.length > 0);
+  next.options.forEach((option) => {
+    const changed = cells.map((cell, index) => (option.items.some((item) => item.index === index) ? "yes" : cell));
+    const real = score(icp, letters(6), changed);
+    assert.equal(real.score, option.score);
+    assert.equal(real.tier, option.tier);
+    assert.ok(Rules.tierRank(real.tier) <= Rules.tierRank("C"));
+  });
+});
+
+test("the smallest set comes first, and a set that holds a smaller one already listed is left out", () => {
+  // Met: 4 of 10. Tier C starts at 40, tier B at 60. The heavy one alone gets there, and so do two of the light ones.
+  const icp = yes([4, 3, 1, 1, 1]);
+  const next = upOf(icp, ["yes", "no", "no", "no", "no"]);
+  assert.equal(next.from, "C");
+  assert.equal(next.to, "B");
+  assert.deepEqual(next.options.map((option) => option.items.map((item) => item.index)), [[1], [2, 3], [2, 4]]);
+  assert.deepEqual(next.options.map((option) => option.score), [70, 60, 60]);
+  assert.equal(next.more, 1);
+  assert.equal(next.lines[next.lines.length - 1], "And 1 more set of the same size.");
+  assert.match(next.lines[2], /^2 criteria: c is one of: yes \(not met now\) and d is one of: yes \(not met now\)\. The score would be 60, tier B\.$/);
+  // No set listed holds the single criterion that is enough on its own.
+  next.options.slice(1).forEach((option) => assert.ok(!option.items.some((item) => item.index === 1)));
+});
+
+test("only as many sets as the limit are listed, and the rest of that size are counted", () => {
+  const icp = yes([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+  const next = upOf(icp, ["yes", "yes", "yes", "no", "no", "no", "no", "no", "no", "no"]);
+  assert.equal(next.from, "Not a fit");
+  assert.equal(next.options.length, Rules.NEXT_OPTIONS);
+  next.options.forEach((option) => assert.equal(option.items.length, 1));
+  assert.equal(next.more, 4);
+  assert.match(next.lines.join(" "), /And 4 more sets of the same size\./);
+});
+
+test("a failed must-have that makes the account Not a fit is in every set", () => {
+  const icp = yes([3, 3, 2, 2], { 0: { role: "must" } });
+  const next = upOf(icp, ["no", "no", "yes", "no"]);
+  assert.equal(next.from, "Not a fit");
+  assert.ok(next.options.length > 0);
+  next.options.forEach((option) => {
+    assert.equal(option.items[0].index, 0);
+    assert.equal(option.items[0].must, true);
+  });
+  assert.match(next.lines[1], /a is one of: yes \(must-have, not met now\)/);
+  // Without the must-have nothing else would do it.
+  const account = score(icp, letters(4), ["no", "no", "yes", "no"]);
+  assert.equal(Rules.whatIf(icp, account.details, [1, 3], false).tier, "Not a fit");
+});
+
+test("with a failed must-have that only caps the score, the must-have is needed only when the cap is in the way", () => {
+  const capped = Object.assign(yes([1, 4, 4, 1], { 0: { role: "must" } }), { mustMode: "cap", cap: 65 });
+  // 4 of 10 now, tier C. One heavy criterion gives 80, capped at 65: tier B without the must-have.
+  const toB = upOf(capped, ["no", "yes", "no", "no"]);
+  assert.equal(toB.from, "C");
+  assert.deepEqual(toB.options[0].items.map((item) => item.index), [2]);
+  assert.equal(toB.options[0].score, 65);
+  // From tier B, tier A at 80 is above the cap, so the must-have has to be met.
+  const toA = upOf(capped, ["no", "yes", "yes", "no"]);
+  assert.equal(toA.from, "B");
+  toA.options.forEach((option) => assert.ok(option.items.some((item) => item.index === 0)));
+});
+
+test("a disqualifier that matches has to stop matching first, and the page says what that alone would do", () => {
+  const next = exampleNext("Tanglewood Learning");
+  assert.deepEqual(next.blockers, ["tech used contains any of: Spreadsheets only"]);
+  assert.deepEqual(next.lines, [
+    "To reach tier C (a score of 40 or more), it would first have to stop matching the disqualifier tech used contains any of: Spreadsheets only. Then it would need this:",
+    "1 criterion: industry is one of: Software, Fintech (must-have, not met now). The score would be 83, tier A.",
+  ]);
+  const icp = yes([3, 1, 0], { 2: { role: "disqualify" } });
+  const alone = upOf(icp, ["yes", "yes", "yes"]);
+  assert.equal(alone.from, "Not a fit");
+  assert.deepEqual(alone.alone, { score: 100, tier: "A" });
+  assert.deepEqual(alone.options, []);
+  assert.deepEqual(alone.lines, ["To reach tier C (a score of 40 or more), it would first have to stop matching the disqualifier c is one of: yes. That alone would put it at 100, tier A."]);
+});
+
+test("a blank cell, an unreadable number and a column the file does not have are each named as what they are now", () => {
+  const icp = icpOf([
+    crit({ column: "a", op: "oneof", terms: ["yes"], weight: 5 }),
+    crit({ column: "b", op: "oneof", terms: ["yes"], weight: 1 }),
+    crit({ column: "n", min: 1, weight: 1 }),
+    crit({ column: "gone", op: "oneof", terms: ["yes"], weight: 1 }),
+  ]);
+  const account = Rules.scoreAll(icp, { headers: ["a", "b", "n"], rows: [["yes", "", "lots"]] }).accounts[0];
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.from, "B");
+  const words = next.lines.join(" ");
+  assert.match(words, /b is one of: yes \(blank cell now\)/);
+  assert.match(words, /n is at least 1 \(unreadable value now\)/);
+  assert.match(words, /gone is one of: yes \(column not mapped now\)/);
+});
+
+test("with missing values left out of the math, meeting one adds it to both sides of the fraction", () => {
+  const icp = Object.assign(yes([2, 1, 3]), { missing: "skip" });
+  // Counted: a met (2) and b not met (1), so 67. c is blank and left out.
+  const account = score(icp, letters(3), ["yes", "no", ""]);
+  assert.equal(account.score, 67);
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.to, "A");
+  assert.deepEqual(next.options.map((option) => [option.items.map((item) => item.index), option.score]), [[[2], 83], [[1], 100]]);
+  assert.equal(score(icp, letters(3), ["yes", "no", "yes"]).score, 83);
+});
+
+test("a criterion with weight 0 is never offered, and when no weight can lift the account the page says so", () => {
+  const icp = yes([1, 0, 0]);
+  const next = upOf(icp, ["yes", "no", "no"]);
+  assert.equal(next.kind, "top");
+  const flat = yes([0, 0]);
+  const stuck = Rules.nextTier(flat, Object.assign(score(flat, letters(2), ["no", "no"]), { tier: "Not a fit", score: 0 }));
+  assert.equal(stuck.kind, "none");
+  assert.deepEqual(stuck.lines, ["To reach tier C (a score of 40 or more): no set of criteria gets it there with the weights in use. With every criterion met it would have no score."]);
+});
+
+test("the search is bounded: twenty criteria that all have to be met still get an answer, and it is marked as such", () => {
+  const icp = Object.assign(yes(Array.from({ length: 20 }, () => 1)), { tiers: { a: 100, b: 99, c: 98 } });
+  const cells = Array.from({ length: 20 }, () => "no");
+  const account = score(icp, letters(20), cells);
+  const started = process.hrtime.bigint();
+  const next = Rules.nextTier(icp, account);
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);
+  assert.equal(next.partial, true);
+  assert.equal(next.options.length, 1);
+  assert.equal(next.options[0].items.length, 20);
+  assert.equal(next.options[0].score, 100);
+  assert.match(next.lines[next.lines.length - 1], new RegExp("^The search stopped after " + Rules.NEXT_BUDGET + " sets, so there may be others, and a smaller one may exist\\.$"));
+});
+
+test("working out the next tier changes neither the profile nor the account", () => {
+  const before = JSON.stringify([exampleIcp, exampleResult.accounts]);
+  exampleResult.accounts.forEach((account) => Rules.nextTier(exampleIcp, account));
+  assert.equal(JSON.stringify([exampleIcp, exampleResult.accounts]), before);
+});
+
+test("every example account gets an answer of a known kind, and every listed set reaches at least the next tier", () => {
+  const kinds = {};
+  exampleResult.accounts.forEach((account) => {
+    const next = Rules.nextTier(exampleIcp, account);
+    kinds[next.kind] = (kinds[next.kind] || 0) + 1;
+    assert.ok(next.lines.length > 0);
+    assert.equal(next.partial, false);
+    next.options.forEach((option) => {
+      assert.ok(option.score >= next.cutoff);
+      assert.ok(Rules.tierRank(option.tier) < Rules.tierRank(account.tier));
+      const flipped = option.items.map((item) => item.index);
+      assert.deepEqual(Rules.whatIf(exampleIcp, account.details, flipped, next.blockers.length > 0), { score: option.score, tier: option.tier });
+    });
+  });
+  assert.deepEqual(kinds, { top: 9, options: 51 });
+});
+
+test("text in a criterion comes back as the same plain text, with nothing added to it", () => {
+  const nasty = "<img src=x onerror=alert(1)>";
+  const icp = icpOf([crit({ column: nasty, op: "oneof", terms: ["=cmd|' /C calc'!A0", "</script>"], weight: 1 }), crit({ column: "__proto__", op: "notblank", weight: 1 })]);
+  const account = Rules.scoreAll(icp, { headers: [nasty, "__proto__"], rows: [["no", "x"]] }).accounts[0];
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.options[0].items[0].label, nasty + " is one of: =cmd|' /C calc'!A0, </script>");
+  assert.equal(({}).polluted, undefined);
+});
+
+test("a copy of a profile with other weights leaves the profile alone and ignores a weight that is not in range", () => {
+  const before = JSON.stringify(exampleIcp);
+  const copy = Rules.withWeights(exampleIcp, [3, 2.8, 2.4, 2.6, 0, 1, 0]);
+  assert.equal(JSON.stringify(exampleIcp), before);
+  assert.deepEqual(copy.criteria.map((criterion) => criterion.weight), [3, 2.8, 2.4, 2.6, 0, 1, 0]);
+  assert.notEqual(copy.criteria[0].terms, exampleIcp.criteria[0].terms);
+  assert.deepEqual(Rules.normalizeIcp(copy), copy);
+  const odd = Rules.withWeights(exampleIcp, [-1, 101, NaN, "5", null, Infinity]);
+  assert.deepEqual(odd.criteria.map((criterion) => criterion.weight), [3, 3, 2, 2, 1, 1, 0]);
+  assert.deepEqual(Rules.withWeights(exampleIcp, "nope").criteria.map((criterion) => criterion.weight), [3, 3, 2, 2, 1, 1, 0]);
+  assert.deepEqual(Rules.scoreAll(Rules.withWeights(exampleIcp, []), exampleTable).counts, exampleResult.counts);
+});
+
+test("the note under a set says it is arithmetic on the weights in use and makes no claim about the account", () => {
+  assert.equal(Rules.NEXT_NOTE, "Worked out from the weights and cut-offs in use and nothing else. It says what the arithmetic needs. It does not say the account can change, or that it should.");
+  assert.doesNotMatch(Rules.NEXT_NOTE, /likely|predict|will win|should buy/i);
+});
