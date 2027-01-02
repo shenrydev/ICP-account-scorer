@@ -112,7 +112,8 @@ The suggested weights are fitted to the same accounts the backtest counts, so th
 - **Must-haves.** When a failed must-have makes an account Not a fit, that must-have is in every set. A must-have that could not be checked counts as failed only when missing values are counted as not met. When they are left out of the score, such a must-have holds nothing back, so it is not put in every set. When a failed must-have only caps the score, it is in a set only if the cap is in the way.
 - **Disqualifiers.** An account that matches a disqualifier would first have to stop matching it. The page says so, and then lists what else it would need, or says that this alone is enough.
 - **What each criterion is now.** Each one is marked as not met, a blank cell, an unreadable value, or a column the file does not have. A criterion with weight 0 is never offered.
-- The search stops after 4,000 sets for one account. If it stops early, the page says so and gives one set that works, which may not be the smallest.
+- **Two criteria on the same column.** Meeting a criterion means giving its column a value, and every other criterion on that column is then checked against the same value. So for each column a set touches, the page finds one value that meets all of the set's criteria on it, works out every other check on that column for that value, and names the score a rescore of the changed row gives. A criterion that was left out of the score for a blank cell is counted once the cell is filled, and one that was met may no longer be. When another check changes, the line says so and names the value used, as in "Worked out with employees set to 1000: employees is between 50 and 500 would then be checked and not met." Among the values that meet a set, the page takes one that matches no disqualifier on the column if it can, and then one that changes the other checks the least. A set that no one value can meet, such as two ranges on one column that do not overlap, is not offered. If nothing gets the account there for that reason, the page says so.
+- The search stops after 4,000 sets for one account. If it stops early, the page says so and gives one set that works if it finds one, which may not be the smallest.
 - It says what the arithmetic needs. It does not say an account can change, or that it should.
 
 ## Changes since an earlier run
@@ -265,6 +266,8 @@ Details and how to check it yourself are in [SECURITY.md](SECURITY.md).
 - Suggested weights are fitted to the same accounts the backtest counts, which flatters the backtest. They are a starting point to check against accounts that were not used, not a finding.
 - The holdout check tests weights on accounts they were not fitted to, but the test part is small, comes from the same file and changes with the seed. A good result on it is not a result on accounts from anywhere else.
 - "Move up a tier" is arithmetic on your own weights and cut-offs. It does not know whether an account can change, and a criterion on a column the file does not have cannot be met from that file.
+- When a set touches a column that two or more criteria read, the score named holds for the value the line names. Another value that meets the same set can give another score. The page tries up to 120 values for a column, taken from the numbers and words of the criteria on it, so with many criteria on one column it can miss a value that would meet a set, and then that set is not offered.
+- "Stop matching the disqualifier" is taken to leave the other checks on the disqualifier's column as they are, unless the set itself changes that column.
 - The comparison with an earlier run cannot tell a change in an account's data from a change to the profile. It matches on one column, and an account whose value there is blank or repeated is left out and counted.
 - The comparison reads an earlier file of up to 5 MB, 80 columns and 10,000 accounts, and the page lists the first 100 changes. The download has every one.
 - A profile with many long values can be too long for a link. The page says so and copies nothing. Save the profile as a file instead.
@@ -291,7 +294,7 @@ Needs Node 20 or newer. No install step.
 node --test
 ```
 
-There are 924 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
+There are 932 tests. They run on Linux and Windows on every push. No test calls a real provider or uses a real key.
 
 ## Files
 

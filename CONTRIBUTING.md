@@ -27,7 +27,7 @@ Thanks for wanting to help. Small, focused changes are the easiest to review.
 - The backtest only counts. It never says a gap is significant, proven or caused by the profile, and a group under the stated floor is marked as too small to read.
 - Suggested weights are a proposal worked out by one stated rule, with the arithmetic shown. They are never applied without a press of the button, never offered under the stated minimum, and always come with the warning about fitting weights to the accounts they are tested on. No model is involved.
 - The holdout split is repeatable: no clock and no random source. It is refused when either part is under its stated floor, and it always comes with the list of what it does not show.
-- "Move up a tier" uses the same arithmetic as the score, and a test checks every listed set against a real rescore. No model is involved.
+- "Move up a tier" uses the same arithmetic as the score, and tests check every listed set against a real rescore, with one criterion for each column and with several on one column. No model is involved.
 - An earlier scored CSV is treated as hostile. It is never part of a link, a profile file, the scored CSV, the summary or a request, and an account that cannot be matched one to one is left out and counted, never guessed.
 - A column is tracked by its position in the file, never by its name.
 - Plain words in text people read. No em dashes. No statistics or benchmarks stated as fact.

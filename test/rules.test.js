@@ -1001,3 +1001,216 @@ test("over a few thousand made-up profiles and accounts, the first set listed is
   assert.ok(listed > 1000, String(listed));
   assert.ok(skippedMust > 100, String(skippedMust));
 });
+
+// ---- Moving up a tier when two criteria read the same column ----
+
+// The profile of the report: missing data skipped, two scored criteria on "emp", which is blank.
+const sharedIcp = () =>
+  icpOf(
+    [
+      crit({ column: "X", op: "contains", terms: ["a"], weight: 10 }),
+      crit({ column: "emp", min: 50, max: 500, weight: 10 }),
+      crit({ column: "emp", min: 1000, max: 5000, weight: 30 }),
+      crit({ column: "Y", op: "contains", terms: ["b"], weight: 10 }),
+    ],
+    { missing: "skip", tiers: { a: 80, b: 60, c: 40 } }
+  );
+const SHARED_HEADERS = ["X", "emp", "Y"];
+
+// The row with each value an option names put in its column, scored again.
+function rescored(icp, headers, cells, option) {
+  const heads = headers.slice();
+  const row = cells.slice();
+  option.values.forEach((entry) => {
+    let at = heads.indexOf(entry.column);
+    if (at === -1) {
+      at = heads.length;
+      heads.push(entry.column);
+    }
+    row[at] = entry.value;
+  });
+  return score(icp, heads, row);
+}
+
+test("filling a blank cell to meet one criterion counts the other criterion on that column too, so the score named is the score a rescore gives", () => {
+  const icp = sharedIcp();
+  const cells = ["a", "", "z"];
+  const account = score(icp, SHARED_HEADERS, cells);
+  assert.deepEqual([account.score, account.tier], [50, "C"]);
+  // What really happens when emp is filled with 100: the other emp criterion is counted and not met.
+  const real = score(icp, SHARED_HEADERS, ["a", "100", "z"]);
+  assert.deepEqual([real.score, real.tier], [33, "Not a fit"]);
+  assert.deepEqual(Rules.whatIf(icp, account.details, [1], false), { score: 33, tier: "Not a fit" });
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.to, "B");
+  assert.deepEqual(next.lines, [
+    "To reach tier B (a score of 60 or more), it would need any one of these:",
+    "1 criterion: emp is between 1000 and 5000 (blank cell now). The score would be 67, tier B. Worked out with emp set to 1000: emp is between 50 and 500 would then be checked and not met.",
+    "1 criterion: Y contains any of: b (not met now). The score would be 100, tier A.",
+  ]);
+  // Meeting the first emp criterion alone is not offered: it would lower the score.
+  assert.ok(!next.options.some((option) => option.items.length === 1 && option.items[0].index === 1));
+  assert.deepEqual(next.options.map((option) => option.values), [[{ column: "emp", value: "1000" }], [{ column: "Y", value: "b" }]]);
+  next.options.forEach((option) => {
+    const again = rescored(icp, SHARED_HEADERS, cells, option);
+    assert.deepEqual([again.score, again.tier], [option.score, option.tier]);
+  });
+});
+
+test("changing a cell to meet one criterion is worked out for every other criterion on that column, met or not", () => {
+  const icp = Object.assign(sharedIcp(), { missing: "fail" });
+  const cells = ["a", "100", "z"];
+  const account = score(icp, SHARED_HEADERS, cells);
+  assert.deepEqual([account.score, account.tier], [33, "Not a fit"]);
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.to, "C");
+  assert.equal(next.lines[1], "1 criterion: emp is between 1000 and 5000 (not met now). The score would be 67, tier B. Worked out with emp set to 1000: emp is between 50 and 500 would no longer be met.");
+  next.options.forEach((option) => {
+    const again = rescored(icp, SHARED_HEADERS, cells, option);
+    assert.deepEqual([again.score, again.tier], [option.score, option.tier]);
+  });
+});
+
+test("a set that no one value can meet is not offered, and when nothing else gets there the page says why", () => {
+  const icp = Object.assign(sharedIcp(), { missing: "fail", tiers: { a: 95, b: 92, c: 90 } });
+  const account = score(icp, SHARED_HEADERS, ["a", "", "b"]);
+  assert.deepEqual([account.score, account.tier], [33, "Not a fit"]);
+  const next = Rules.nextTier(icp, account);
+  assert.equal(next.kind, "none");
+  assert.deepEqual(next.options, []);
+  assert.deepEqual(next.lines, ["To reach tier C (a score of 90 or more): no set of criteria gets it there. Some of its criteria read the same column, and a value that meets one of them leaves another not met."]);
+  // With ranges that overlap, one value meets both and the set is offered with that value.
+  const overlap = icpOf(icp.criteria.map((criterion, index) => (index === 2 ? Object.assign({}, criterion, { min: 400, max: 5000 }) : criterion)), { missing: "fail", tiers: icp.tiers });
+  const both = Rules.nextTier(overlap, score(overlap, SHARED_HEADERS, ["a", "", "b"]));
+  assert.deepEqual(both.options.map((option) => [option.items.map((item) => item.index), option.score, option.tier, option.values]), [[[2, 1], 100, "A", [{ column: "emp", value: "500" }]]]);
+});
+
+test("a value that meets a criterion is chosen so that it does not match a disqualifier on the same column, when one exists", () => {
+  const icp = icpOf(
+    [
+      crit({ column: "X", op: "contains", terms: ["a"], weight: 10 }),
+      crit({ column: "emp", max: 100, weight: 30 }),
+      crit({ column: "emp", max: 40, role: "disqualify", weight: 0 }),
+    ],
+    { missing: "fail" }
+  );
+  const cells = ["a", ""];
+  const next = Rules.nextTier(icp, score(icp, ["X", "emp"], cells));
+  assert.equal(next.options.length, 1);
+  const again = rescored(icp, ["X", "emp"], cells, next.options[0]);
+  assert.deepEqual([again.score, again.tier], [100, "A"]);
+  assert.deepEqual([next.options[0].score, next.options[0].tier], [100, "A"]);
+});
+
+test("over a few thousand made-up profiles whose criteria share columns, every set listed gives exactly the score and tier it names when the cells are really changed", () => {
+  let seed = 20270102;
+  const rand = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(rand() * list.length)];
+  const VALUES = ["", "", "", "a", "b", "ab", "c", "zz", "5", "10", "75", "100", "450", "600", "2000", "x1"];
+  let options = 0;
+  let shared = 0;
+  let noted = 0;
+  let added = 0;
+  let cleared = 0;
+  let unclear = 0;
+  let none = 0;
+  for (let round = 0; round < 6000; round++) {
+    const headers = letters(1 + Math.floor(rand() * 3));
+    // Criteria pick from few columns, so most profiles have two or more on one column. "q" is in no file.
+    const criteria = Array.from({ length: 2 + Math.floor(rand() * 5) }, () => {
+      const op = pick(["between", "between", "between", "oneof", "contains", "contains", "notcontains", "notblank"]);
+      const role = pick(["score", "score", "score", "score", "must", "disqualify"]);
+      const low = pick([null, 10, 50, 100, 500]);
+      const high = pick([null, 10, 50, 100, 500, 1000]);
+      const range = op !== "between" ? {} : low === null && high === null ? { min: 50 } : low !== null && high !== null && low > high ? { min: high, max: low } : { min: low, max: high };
+      return crit(Object.assign({ column: rand() < 0.08 ? "q" : pick(headers), op, role, weight: role === "disqualify" ? 0 : pick([0, 1, 2, 3, 5, 10, 30, 40]), terms: op === "between" || op === "notblank" ? [] : pick([["a"], ["b"], ["a", "c"], ["ab"], ["10"]]) }, range));
+    });
+    const tiers = pick([{ a: 80, b: 60, c: 40 }, { a: 90, b: 50, c: 10 }, { a: 70, b: 65, c: 60 }, { a: 100, b: 99, c: 1 }]);
+    const icp = icpOf(criteria, { missing: pick(Rules.MISSING), mustMode: pick(Rules.MUST_MODES), cap: pick([0, 39, 55, 79, 100]), tiers });
+    const cells = headers.map(() => pick(VALUES));
+    const account = score(icp, headers, cells);
+    const next = Rules.nextTier(icp, account);
+    const where = JSON.stringify({ round, icp, headers, cells });
+    if (next.kind === "none") none++;
+    if (next.kind !== "options") continue;
+    assert.equal(next.partial, false, where);
+    next.options.forEach((option) => {
+      // The row with the values the option names.
+      const heads = headers.slice();
+      const row = cells.slice();
+      option.values.forEach((entry) => {
+        let at = heads.indexOf(entry.column);
+        if (at === -1) {
+          at = heads.length;
+          heads.push(entry.column);
+          added++;
+        }
+        row[at] = entry.value;
+      });
+      // The answer also assumes the disqualifiers matched now stop matching, with the other
+      // checks on their column left as they are. On a column the option does not name, a value
+      // that does just that is looked for. When there is none, the case is left out and counted.
+      let possible = true;
+      account.details.filter((detail) => detail.role === "disqualify" && detail.outcome === "met").forEach((blocker) => {
+        const at = headers.indexOf(blocker.column);
+        if (option.values.some((entry) => entry.column === blocker.column)) return;
+        const same = account.details.filter((detail) => detail.column === blocker.column);
+        const fits = VALUES.concat(["other", "7", "60", "99", "101", "5000"]).find((value) =>
+          same.every((detail) => {
+            const outcome = Rules.evaluate(icp.criteria[detail.index], value).outcome;
+            return detail.role === "disqualify" && detail.outcome === "met" ? outcome !== "met" : outcome === detail.outcome;
+          })
+        );
+        if (fits === undefined) possible = false;
+        else row[at] = fits;
+        cleared++;
+      });
+      if (!possible) {
+        unclear++;
+        return;
+      }
+      const real = score(icp, heads, row);
+      assert.deepEqual([real.score, real.tier], [option.score, option.tier], where + " " + JSON.stringify(option));
+      assert.ok(Rules.tierRank(real.tier) < Rules.tierRank(account.tier), where);
+      // Every criterion of the set is met in the rescore, by the one value named for its column.
+      option.items.forEach((item) => assert.equal(real.details.find((detail) => detail.index === item.index).outcome, "met", where));
+      options++;
+      const columns = option.items.map((item) => icp.criteria[item.index].column);
+      if (icp.criteria.some((criterion, index) => columns.includes(criterion.column) && !option.items.some((item) => item.index === index))) shared++;
+      if (option.notes.length > 0) noted++;
+    });
+  }
+  // The cases cover what they are meant to.
+  assert.ok(options > 2500, "options " + options);
+  assert.ok(shared > 1200, "shared " + shared);
+  assert.ok(noted > 400, "noted " + noted);
+  assert.ok(added > 50, "added " + added);
+  assert.ok(cleared > 100, "cleared " + cleared);
+  assert.ok(unclear < cleared / 2, "unclear " + unclear);
+  assert.ok(none > 20, "none " + none);
+});
+
+test("the README's words on two criteria on one column are what the page writes", () => {
+  const readme = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "README.md"), "utf8");
+  const icp = sharedIcp();
+  icp.criteria[1].column = "employees";
+  icp.criteria[2].column = "employees";
+  const next = Rules.nextTier(icp, score(icp, ["X", "employees", "Y"], ["a", "", "z"]));
+  const note = next.lines[1].slice(next.lines[1].indexOf("Worked out with"));
+  assert.equal(note, "Worked out with employees set to 1000: employees is between 50 and 500 would then be checked and not met.");
+  assert.ok(readme.includes('as in "' + note + '"'));
+  assert.ok(readme.includes(`The page tries up to ${Rules.NEXT_VALUES} values for a column`));
+});
+
+test("in the example, where the one shared column holds a criterion and the disqualifier, every line reads as it always did and none names a value", () => {
+  exampleResult.accounts.forEach((account) => {
+    const next = Rules.nextTier(exampleIcp, account);
+    next.lines.forEach((line) => assert.doesNotMatch(line, /Worked out with/));
+    next.options.forEach((option) => assert.deepEqual(option.notes, []));
+  });
+});

@@ -2255,3 +2255,39 @@ test("on the page and in the changes download, a move to or from No score is Now
   ]);
   assert.doesNotMatch(page.downloads[1].text, /Tier up|Tier down/);
 });
+
+test("with two criteria on one column, the Move up a tier list names the value it worked with and what else that value changes", () => {
+  const page = withExample();
+  const icp = Rules.normalizeIcp(
+    Object.assign({}, EXAMPLE, {
+      criteria: [
+        { column: "employees", op: "between", role: "score", weight: 3, min: 50, max: 500, terms: [] },
+        { column: "employees", op: "between", role: "score", weight: 5, min: 1000, max: 5000, terms: [] },
+        { column: "country", op: "oneof", role: "score", weight: 1, min: null, max: null, terms: ["United States"] },
+      ],
+    })
+  );
+  page.pick("profile-file", Profile.toText(icp));
+  const lists = page.rows().map((row, at) => upLines(page, at));
+  const noted = lists.filter((list) => list.some((line) => line.includes("Worked out with employees set to 1000: employees is between 50 and 500 would no longer be met.")));
+  assert.ok(noted.length > 0);
+  // No line offers both ranges at once: no one number is in both.
+  lists.forEach((list) => list.forEach((line) => assert.doesNotMatch(line, /employees is between 50 and 500 \([^)]*\) and employees is between 1000 and 5000|employees is between 1000 and 5000 \([^)]*\) and employees is between 50 and 500/)));
+  // Each score named is the score the page gives once the cell really holds that value.
+  const table = Csv.parse(Sample.TEXT);
+  const at = table.headers.indexOf("employees");
+  const result = Rules.scoreAll(icp, table);
+  let checked = 0;
+  result.accounts.forEach((account, row) => {
+    Rules.nextTier(icp, account).options.forEach((option) => {
+      const cells = table.rows[row].slice();
+      option.values.forEach((entry) => {
+        cells[table.headers.indexOf(entry.column)] = entry.value;
+      });
+      const real = Rules.scoreAll(icp, { headers: table.headers, rows: [cells] }).accounts[0];
+      assert.deepEqual([real.score, real.tier], [option.score, option.tier]);
+      checked++;
+    });
+  });
+  assert.ok(at >= 0 && checked > 20);
+});

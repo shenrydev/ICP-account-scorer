@@ -284,6 +284,13 @@
   // Returns "met", "notmet" or "missing". A cell that should hold a number
   // and does not is "missing" with `unreadable` set.
   function evaluate(criterion, value) {
+    return check(criterion, value, null);
+  }
+
+  // The same check with the criterion's values already folded, for code
+  // that checks many cells against one criterion. `folded` is null or the
+  // list of fold(term) for each of its terms.
+  function check(criterion, value, folded) {
     var blank = isBlank(value);
     if (criterion.op === "notblank") return { outcome: blank ? "notmet" : "met", unreadable: false };
     if (blank) return { outcome: "missing", unreadable: false };
@@ -296,7 +303,7 @@
     var cell = fold(value);
     var hit = false;
     for (var i = 0; i < criterion.terms.length; i++) {
-      var term = fold(criterion.terms[i]);
+      var term = folded === null ? fold(criterion.terms[i]) : folded[i];
       if (term === "") continue;
       if (criterion.op === "oneof" ? cell === term : cell.indexOf(term) !== -1) {
         hit = true;
@@ -416,7 +423,7 @@
       // Why a criterion could not be checked: the file has no such column,
       // the cell is blank, or the cell holds text where a number is needed.
       var reason = result.outcome !== "missing" ? "" : !has ? "nocolumn" : result.unreadable ? "unreadable" : "blank";
-      var detail = { index: index, label: label, column: criterion.column, role: criterion.role, weight: criterion.weight, outcome: result.outcome, unreadable: result.unreadable, reason: reason, value: value, counted: false };
+      var detail = { index: index, label: label, column: criterion.column, position: position, role: criterion.role, weight: criterion.weight, outcome: result.outcome, unreadable: result.unreadable, reason: reason, value: value, counted: false };
       details.push(detail);
 
       if (result.outcome === "missing" && missing.indexOf(criterion.column) === -1) missing.push(criterion.column);
@@ -612,11 +619,14 @@
     };
   }
 
+  // The most values tried for one column when looking for one that meets a set.
+  var NEXT_VALUES = 120;
+
   // The score and the tier an account would have if the criteria at the
-  // positions in `flipped` were met, and, with `cleared`, if no disqualifier
-  // matched. `details` is the list scoreAccount returns. With nothing
-  // flipped and nothing cleared it gives the score the account has.
-  function whatIf(icp, details, flipped, cleared) {
+  // positions in `flipped` were met and every other check stayed as it is,
+  // and, with `cleared`, if no disqualifier matched. This is the most a set
+  // could give. It is not what a set is said to give: see `projector`.
+  function ideal(icp, details, flipped, cleared) {
     var total = 0;
     var earned = 0;
     var mustFailed = 0;
@@ -633,6 +643,11 @@
       if (met) earned += detail.weight;
       else if (detail.role === "must") mustFailed++;
     });
+    return settle(icp, total, earned, mustFailed, disqualified);
+  }
+
+  // The score and tier for these sums, by the same rules as scoreAccount.
+  function settle(icp, total, earned, mustFailed, disqualified) {
     var raw = total > 0 ? Math.round((100 * earned) / total) : null;
     if (disqualified > 0) return { score: 0, tier: "Not a fit" };
     if (mustFailed > 0) {
@@ -641,6 +656,253 @@
       return { score: score, tier: icp.mustMode === "cap" ? tierFor(score, icp.tiers) : "Not a fit" };
     }
     return { score: raw, tier: tierFor(raw, icp.tiers) };
+  }
+
+  // Which column a check reads, as one text: its place in the file, or, for a
+  // column the file does not have, what its name would be matched by.
+  function columnSlot(detail) {
+    if (typeof detail.position === "number" && detail.position >= 0) return "at:" + detail.position;
+    var target = plain(detail.column);
+    var kinds = Object.keys(SYNONYMS);
+    for (var k = 0; k < kinds.length; k++) if (SYNONYMS[kinds[k]].indexOf(target) !== -1) return "kind:" + kinds[k];
+    return "name:" + target;
+  }
+
+  // The values worth trying in one column, for the checks in `group` that
+  // read it: for each criterion the first values it names, then every
+  // number at, between and beside the ends of the ranges, then one cell
+  // that holds a word of every "contains" criterion and one for each pair
+  // of them, then a few plain words, then the rest of the values named,
+  // up to NEXT_VALUES in all. Returns [{ value, by }], where `by` lists
+  // the places in `group` of the criteria that name the value.
+  function valuesToTry(icp, group) {
+    var out = [];
+    var seen = {};
+    function add(value, by) {
+      var text = String(value);
+      if (text === "") return;
+      var id = "v" + text;
+      if (own(seen, id)) {
+        if (by !== -1 && seen[id].by.indexOf(by) === -1) seen[id].by.push(by);
+        return;
+      }
+      if (out.length >= NEXT_VALUES) return;
+      seen[id] = { value: text, by: by === -1 ? [] : [by] };
+      out.push(seen[id]);
+    }
+    var ends = [];
+    var holds = [];
+    var rest = [];
+    group.forEach(function (detail, at) {
+      var criterion = icp.criteria[detail.index];
+      if (criterion.op === "between") {
+        [criterion.min, criterion.max].forEach(function (end) {
+          if (end === null) return;
+          add(end, at);
+          if (ends.indexOf(end) === -1) ends.push(end);
+        });
+        return;
+      }
+      if (criterion.op === "contains" && criterion.terms.length > 0) holds.push(criterion.terms[0]);
+      // A value named by "contains none of" is not one that meets it.
+      var names = criterion.op === "notcontains" ? -1 : at;
+      criterion.terms.forEach(function (term, t) {
+        if (t < 2) add(term, names);
+        else rest.push([term, names]);
+      });
+    });
+    ends.sort(function (x, y) {
+      return x - y;
+    });
+    ends.forEach(function (end, at) {
+      if (at + 1 < ends.length) add((end + ends[at + 1]) / 2, -1);
+    });
+    if (ends.length > 0) {
+      add(ends[0] - 1, -1);
+      add(ends[ends.length - 1] + 1, -1);
+    }
+    if (holds.length > 1) add(holds.join(", "), -1);
+    ["other", "n/a", "unlisted"].forEach(function (word) {
+      add(word, -1);
+    });
+    for (var i = 0; i < holds.length && holds.length > 2; i++) for (var j = i + 1; j < holds.length; j++) add(holds[i] + ", " + holds[j], -1);
+    rest.forEach(function (entry) {
+      add(entry[0], entry[1]);
+    });
+    return out;
+  }
+
+  // Everything known about one column for one account: the checks that
+  // read it, the values worth trying, and, worked out once for each value
+  // when it is first needed, what every check would be for it.
+  function columnGroup(icp, group) {
+    var folded = group.map(function (detail) {
+      return icp.criteria[detail.index].terms.map(fold);
+    });
+    var tries = valuesToTry(icp, group);
+    var ready = false;
+    function prepare() {
+      if (ready) return;
+      ready = true;
+      tries.forEach(function (entry) {
+        entry.outcomes = group.map(function (detail, at) {
+          return check(icp.criteria[detail.index], entry.value, folded[at]).outcome;
+        });
+        // One bit for each check the value meets. A profile has at most 20 criteria.
+        entry.met = 0;
+        entry.outcomes.forEach(function (outcome, at) {
+          if (outcome === "met") entry.met |= 1 << at;
+        });
+      });
+    }
+    // One value that meets every criterion at the places in `wanted`, with
+    // what each check on the column would then be, or null when no value
+    // tried meets them all. Among the values that do, the one taken matches
+    // the fewest disqualifiers on the column, then leaves the other checks
+    // on it closest to what they are now (unchanged is best, a check that
+    // was missing and is now not met comes next, one that is lost after
+    // that, and one that is met without being asked for last), and then is
+    // a value one of the wanted criteria names itself.
+    function valueFor(wanted) {
+      prepare();
+      var mask = 0;
+      wanted.forEach(function (at) {
+        mask |= 1 << at;
+      });
+      var best = null;
+      for (var v = 0; v < tries.length; v++) {
+        var entry = tries[v];
+        if ((entry.met & mask) !== mask) continue;
+        var hits = 0;
+        var drift = 0;
+        for (var i = 0; i < group.length; i++) {
+          if (mask & (1 << i)) continue;
+          var outcome = entry.outcomes[i];
+          if (group[i].role === "disqualify") {
+            if (outcome === "met") hits++;
+          } else if (outcome !== group[i].outcome) drift += outcome === "met" ? 50 : group[i].outcome === "missing" ? 1 : 7;
+        }
+        var named = entry.by.some(function (at) {
+          return wanted.indexOf(at) !== -1;
+        })
+          ? 0
+          : 1;
+        if (best === null || hits < best.hits || (hits === best.hits && (drift < best.drift || (drift === best.drift && named < best.named)))) {
+          best = { value: entry.value, outcomes: entry.outcomes, hits: hits, drift: drift, named: named };
+          if (hits === 0 && drift === 0 && named === 0) break;
+        }
+      }
+      return best;
+    }
+    return { details: group, valueFor: valueFor };
+  }
+
+  // What a check on a column becomes, in words, when the column is given a
+  // value for the sake of another criterion. "" when it stays as it is.
+  function changeText(detail, outcome, cleared) {
+    if (detail.role === "disqualify") {
+      if (outcome === "met" && detail.outcome !== "met") return "the disqualifier " + detail.label + " would then match";
+      // With `cleared`, the answer already says the disqualifier has to stop matching.
+      if (outcome !== "met" && detail.outcome === "met") return cleared ? "" : "the disqualifier " + detail.label + " would stop matching";
+      return "";
+    }
+    if (outcome === detail.outcome) return "";
+    if (outcome === "missing") return detail.label + " could then not be checked";
+    if (detail.outcome === "missing") return detail.label + " would then be checked and " + (outcome === "met" ? "met" : "not met");
+    return detail.label + (outcome === "met" ? " would then be met too" : " would no longer be met");
+  }
+
+  // Works out what an account would score if the criteria at some
+  // positions were met. Meeting a criterion means giving its column a value,
+  // and that value is then what every other criterion on the same column
+  // is checked against: one that was skipped for a blank cell is counted,
+  // and one that was met may no longer be. So one value is found for each
+  // column a set touches (see columnGroup), every check on that column is
+  // worked out for it, and the score is the one a rescore of the changed
+  // row gives. Returns a function of (flipped, cleared) that returns
+  //   possible  false when no one value meets the set's criteria on a column
+  //   score, tier
+  //   values    [{ column, value }] the value used for each column touched
+  //   notes     for each such column where another check changes, a sentence
+  // With `cleared`, a disqualifier that matches now and whose column the
+  // set does not touch is taken to stop matching, with the other checks on
+  // its column left as they are.
+  function projector(icp, details) {
+    var slots = details.map(columnSlot);
+    var groups = {};
+    var memo = {};
+    return function (flipped, cleared) {
+      var touched = [];
+      details.forEach(function (detail, at) {
+        if (flipped.indexOf(detail.index) !== -1 && touched.indexOf(slots[at]) === -1) touched.push(slots[at]);
+      });
+      var now = {};
+      var values = [];
+      var notes = [];
+      var possible = true;
+      touched.forEach(function (slot) {
+        if (!own(groups, slot))
+          groups[slot] = columnGroup(
+            icp,
+            details.filter(function (detail, at) {
+              return slots[at] === slot;
+            })
+          );
+        var group = groups[slot].details;
+        // The places in the group of the criteria to be met.
+        var wanted = [];
+        group.forEach(function (detail, at) {
+          if (flipped.indexOf(detail.index) !== -1) wanted.push(at);
+        });
+        var id = slot + "|" + wanted.join(",");
+        if (!own(memo, id)) memo[id] = groups[slot].valueFor(wanted);
+        var pick = memo[id];
+        if (pick === null) {
+          possible = false;
+          return;
+        }
+        var column = group[wanted[0]].column;
+        var changes = [];
+        group.forEach(function (detail, at) {
+          now["i" + detail.index] = pick.outcomes[at];
+          if (wanted.indexOf(at) !== -1) return;
+          var words = changeText(detail, pick.outcomes[at], cleared);
+          if (words !== "") changes.push(words);
+        });
+        values.push({ column: column, value: pick.value });
+        if (changes.length > 0) notes.push("Worked out with " + column + " set to " + pick.value + ": " + joinAnd(changes) + ".");
+      });
+      if (!possible) return { possible: false, score: null, tier: NO_SCORE, values: [], notes: [] };
+      var total = 0;
+      var earned = 0;
+      var mustFailed = 0;
+      var disqualified = 0;
+      details.forEach(function (detail) {
+        var changed = own(now, "i" + detail.index);
+        var outcome = changed ? now["i" + detail.index] : detail.outcome;
+        if (detail.role === "disqualify") {
+          if (outcome === "met" && (changed || !cleared)) disqualified++;
+          return;
+        }
+        if (outcome === "missing" && icp.missing === "skip") return;
+        total += detail.weight;
+        if (outcome === "met") earned += detail.weight;
+        else if (detail.role === "must") mustFailed++;
+      });
+      var settled = settle(icp, total, earned, mustFailed, disqualified);
+      return { possible: true, score: settled.score, tier: settled.tier, values: values, notes: notes };
+    };
+  }
+
+  // The score and the tier an account would have if the criteria at the
+  // positions in `flipped` were met, and, with `cleared`, if no disqualifier
+  // matched. `details` is the list scoreAccount returns. With nothing
+  // flipped and nothing cleared it gives the score the account has. Two
+  // criteria on one column are worked out together, as `projector` says.
+  // For a set that no one value can meet it gives no score.
+  function whatIf(icp, details, flipped, cleared) {
+    var made = projector(icp, details)(flipped, cleared);
+    return { score: made.score, tier: made.tier };
   }
 
   // What a criterion is now, in a few words.
@@ -700,7 +962,9 @@
       ? "it would first have to stop matching " + (out.blockers.length === 1 ? "the disqualifier " : "the disqualifiers ") + joinAnd(out.blockers) + "."
       : "";
 
-    var best = whatIf(icp, account.details, positions, cleared);
+    // The most any set could give: every one of them met and nothing else changed.
+    var best = ideal(icp, account.details, positions, cleared);
+    var project = projector(icp, account.details);
     if (!reaches(best)) {
       out.kind = "none";
       out.lines = [
@@ -710,7 +974,7 @@
       return out;
     }
     if (cleared) {
-      var alone = whatIf(icp, account.details, [], true);
+      var alone = ideal(icp, account.details, [], true);
       out.alone = alone;
       if (reaches(alone)) {
         out.lines = [head + ", " + first + " That alone would put it at " + alone.score + ", tier " + alone.tier + "."];
@@ -751,9 +1015,10 @@
           return;
         }
         tried++;
-        var outcome = whatIf(icp, account.details, forced.concat(picked), cleared);
-        if (reaches(outcome)) {
-          found.push({ extra: picked.slice(), score: outcome.score, tier: outcome.tier, size: forced.length + size });
+        // A set that no one value in a column can meet is not a set the account could meet.
+        var outcome = project(forced.concat(picked), cleared);
+        if (outcome.possible && reaches(outcome)) {
+          found.push({ extra: picked.slice(), score: outcome.score, tier: outcome.tier, size: forced.length + size, values: outcome.values, notes: outcome.notes });
           lastSize = size;
         }
         return;
@@ -770,12 +1035,20 @@
       var grown = [];
       for (var g = 0; g < free.length; g++) {
         grown.push(free[g]);
-        var outcome = whatIf(icp, account.details, forced.concat(grown), cleared);
-        if (reaches(outcome)) {
-          found.push({ extra: grown, score: outcome.score, tier: outcome.tier, size: forced.length + grown.length });
+        var outcome = project(forced.concat(grown), cleared);
+        if (outcome.possible && reaches(outcome)) {
+          found.push({ extra: grown.slice(), score: outcome.score, tier: outcome.tier, size: forced.length + grown.length, values: outcome.values, notes: outcome.notes });
           break;
         }
       }
+    }
+    // With two criteria on one column, meeting one can leave the other not
+    // met, so it can be that no set gets there.
+    if (found.length === 0) {
+      out.kind = "none";
+      out.lines = [head + ": no set of criteria gets it there. Some of its criteria read the same column, and a value that meets one of them leaves another not met."];
+      if (out.partial) out.lines.push("The search stopped after " + NEXT_BUDGET + " sets, so there may be one it did not try.");
+      return out;
     }
 
     var byIndex = {};
@@ -791,7 +1064,7 @@
         var detail = byIndex[index];
         return { index: index, label: detail.label, now: nowText(detail), must: detail.role === "must" };
       });
-      return { items: items, score: entry.score, tier: entry.tier };
+      return { items: items, score: entry.score, tier: entry.tier, values: entry.values, notes: entry.notes };
     });
     out.lines.push(head + ", " + (cleared ? first + " Then it would need " : "it would need ") + (out.options.length === 1 && out.more === 0 && !out.partial ? "this:" : "any one of these:"));
     out.options.forEach(function (option) {
@@ -802,7 +1075,8 @@
               return item.label + " (" + (item.must ? "must-have, " : "") + item.now + ")";
             })
           ) +
-          ". The score would be " + option.score + ", tier " + option.tier + "."
+          ". The score would be " + option.score + ", tier " + option.tier + "." +
+          (option.notes.length > 0 ? " " + option.notes.join(" ") : "")
       );
     });
     if (out.more > 0) out.lines.push("And " + out.more + " more " + (out.more === 1 ? "set" : "sets") + " of the same size.");
@@ -848,6 +1122,7 @@
     missingReport: missingReport,
     NEXT_OPTIONS: NEXT_OPTIONS,
     NEXT_BUDGET: NEXT_BUDGET,
+    NEXT_VALUES: NEXT_VALUES,
     NEXT_NOTE: NEXT_NOTE,
     withWeights: withWeights,
     whatIf: whatIf,
